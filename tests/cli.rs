@@ -1,0 +1,280 @@
+//! End-to-end tests: run the real binary against a temporary docs folder.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+struct Env {
+    home: PathBuf,
+}
+
+impl Env {
+    fn new(tag: &str) -> Env {
+        let home = std::env::temp_dir().join(format!("winman-test-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        Env { home }
+    }
+
+    fn put(&self, rel: &str, content: &str) {
+        let p = self.home.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, content).unwrap();
+    }
+
+    fn cmd(&self) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_man"));
+        c.env("WINMAN_HOME", &self.home)
+            .env_remove("WINMAN_PATH")
+            .env_remove("MAN_PAGER")
+            .env_remove("PAGER")
+            .env_remove("WINMAN_THEME")
+            .env_remove("MANWIDTH")
+            .env("NO_COLOR", "1");
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.cmd().args(args).output().unwrap()
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+const MAN_PAGE: &str = ".TH MYTOOL 1 \"2026-01-01\" \"mytool 1.0\" \"My Manual\"\n.SH NAME\nmytool \\- frobnicates things\n.SH OPTIONS\n.TP\n.B \\-v\nBe verbose.\n";
+
+#[test]
+fn renders_man_page_by_name() {
+    let e = Env::new("man");
+    e.put("mytool.1", MAN_PAGER_FIX);
+    let o = e.run(&["mytool"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let s = out(&o);
+    assert!(s.contains("MYTOOL(1)"), "{s}");
+    assert!(s.contains("mytool - frobnicates things"), "{s}");
+    assert!(s.contains("-v    Be verbose."), "{s}");
+}
+const MAN_PAGER_FIX: &str = MAN_PAGE;
+
+#[test]
+fn matches_folder_name_and_prefers_man_over_markdown() {
+    let e = Env::new("folder");
+    e.put("mytool/README.md", "# mytool\n\nReadme body.\n");
+    e.put("mytool/notes.txt", "plain notes\n");
+    let s = out(&e.run(&["MyTool.exe"]));
+    assert!(s.contains("Readme body."), "{s}");
+    assert!(s.contains("1 more"), "{s}");
+
+    e.put("mytool.1", MAN_PAGE);
+    let s = out(&e.run(&["mytool"]));
+    assert!(s.contains("frobnicates"), "{s}");
+}
+
+#[test]
+fn all_flag_shows_everything() {
+    let e = Env::new("all");
+    e.put("a/x.md", "# X\n\nmarkdown doc\n");
+    e.put("x.txt", "text doc\n");
+    let s = out(&e.run(&["-a", "x"]));
+    assert!(s.contains("markdown doc") && s.contains("text doc"), "{s}");
+}
+
+#[test]
+fn section_argument() {
+    let e = Env::new("sec");
+    e.put("man1/foo.1", ".TH FOO 1\n.SH NAME\nfoo \\- one\n");
+    e.put("man5/foo.5", ".TH FOO 5\n.SH NAME\nfoo \\- five\n");
+    assert!(out(&e.run(&["5", "foo"])).contains("foo - five"));
+    assert!(out(&e.run(&["1", "foo"])).contains("foo - one"));
+    assert!(out(&e.run(&["foo"])).contains("foo - one"));
+    let o = e.run(&["--no-fallback", "3", "foo"]);
+    assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
+fn where_and_not_found() {
+    let e = Env::new("where");
+    e.put("pipinfo.md", "# pipinfo\n");
+    let o = e.run(&["-w", "pipinfo"]);
+    assert!(out(&o).trim().ends_with("pipinfo.md"));
+    let o = e.run(&["--no-fallback", "pipinf"]);
+    assert_eq!(o.status.code(), Some(1));
+    let s = err(&o);
+    assert!(
+        s.contains("no manual entry for 'pipinf'") && s.contains("did you mean: pipinfo"),
+        "{s}"
+    );
+}
+
+#[test]
+fn gzip_pages_and_so_aliases() {
+    let e = Env::new("gz");
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(MAN_PAGE.as_bytes()).unwrap();
+    let bytes = enc.finish().unwrap();
+    fs::create_dir_all(e.home.join("man1")).unwrap();
+    fs::write(e.home.join("man1/mytool.1.gz"), bytes).unwrap();
+    e.put("man1/alias.1", ".so man1/mytool.1.gz\n");
+    assert!(out(&e.run(&["mytool"])).contains("frobnicates"));
+    assert!(out(&e.run(&["alias"])).contains("frobnicates"));
+}
+
+#[test]
+fn list_and_apropos() {
+    let e = Env::new("list");
+    e.put("mytool.1", MAN_PAGE);
+    e.put("other.md", "# other\n\nSomething about widgets.\n");
+    let s = out(&e.run(&["-l"]));
+    assert!(
+        s.contains("mytool(1)") && s.contains("frobnicates things"),
+        "{s}"
+    );
+    let s = out(&e.run(&["-k", "widgets"]));
+    assert!(s.contains("other") && !s.contains("mytool"), "{s}");
+    assert_eq!(e.run(&["-k", "zzzzzz"]).status.code(), Some(1));
+}
+
+#[test]
+fn add_copies_files_and_folders() {
+    let e = Env::new("add");
+    let src = e
+        .home
+        .join("..")
+        .join(format!("winman-src-{}", std::process::id()));
+    fs::create_dir_all(src.join("docs")).unwrap();
+    fs::write(src.join("README.md"), "# proj\n\nproject readme\n").unwrap();
+    fs::write(src.join("docs/usage.md"), "usage doc\n").unwrap();
+    fs::write(src.join("junk.bin"), "x").unwrap();
+
+    let o = e.run(&["--add", src.join("README.md").to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("--name"), "{}", err(&o));
+
+    let o = e.run(&["--add", src.to_str().unwrap(), "--name", "proj"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(e.home.join("proj/README.md").is_file());
+    assert!(e.home.join("proj/docs/usage.md").is_file());
+    assert!(!e.home.join("proj/junk.bin").exists());
+    assert!(out(&e.run(&["proj"])).contains("project readme"));
+    let _ = fs::remove_dir_all(src);
+}
+
+#[test]
+fn file_path_and_stdin() {
+    let e = Env::new("direct");
+    e.put("x/doc.md", "# Direct\n\nbody text\n");
+    let p: &Path = &e.home.join("x/doc.md");
+    assert!(out(&e.run(&[p.to_str().unwrap()])).contains("body text"));
+
+    let mut c = e.cmd();
+    let mut child = c
+        .args(["-t", "html", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"<h1>T</h1><p>hello <b>there</b></p>")
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert!(out(&o).contains("hello there"), "{}", out(&o));
+}
+
+#[test]
+fn raw_and_color_flags() {
+    let e = Env::new("color");
+    e.put("t.md", "# Title\n");
+    assert!(!out(&e.run(&["t"])).contains('\x1b'));
+    let o = e
+        .cmd()
+        .args(["--color", "always", "t"])
+        .env("WINMAN_COLORS", "truecolor")
+        .output()
+        .unwrap();
+    assert!(
+        out(&o).contains("\x1b[1;38;2;251;102;10m"),
+        "fruity orange heading expected: {:?}",
+        out(&o)
+    );
+    let o = e.run(&["--raw", "t"]);
+    assert!(out(&o).contains("# Title"));
+    let o = e.run(&["--theme", "nope", "t"]);
+    assert_eq!(o.status.code(), Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn falls_back_to_tool_help_and_import() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::new("help");
+    let bin = std::env::temp_dir().join(format!("winman-bin-{}", std::process::id()));
+    fs::create_dir_all(&bin).unwrap();
+    let tool = bin.join("zztool");
+    fs::write(&tool, "#!/bin/sh\necho 'Usage: zztool [OPTIONS]'\necho\necho 'Options:'\necho '  -v, --verbose   be loud'\n").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let o = e.cmd().env("PATH", &path).arg("zztool").output().unwrap();
+    assert!(
+        out(&o).contains("--verbose") && out(&o).contains("zztool --help"),
+        "{}",
+        out(&o)
+    );
+    let o = e
+        .cmd()
+        .env("PATH", &path)
+        .args(["--no-fallback", "zztool"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+
+    let o = e
+        .cmd()
+        .env("PATH", &path)
+        .args(["--import", "zztool"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", err(&o));
+    let o = e
+        .cmd()
+        .env("PATH", "/nonexistent")
+        .args(["--no-fallback", "zztool"])
+        .output()
+        .unwrap();
+    assert!(out(&o).contains("--verbose"), "{}", out(&o));
+    let _ = fs::remove_dir_all(&bin);
+}
+
+#[test]
+fn renders_its_own_man_page() {
+    let e = Env::new("selfman");
+    let p = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/man.1");
+    let s = out(&e.run(&[p]));
+    assert!(
+        s.contains("MAN(1)") && s.contains("--add") && s.contains("EXIT STATUS"),
+        "{s}"
+    );
+    assert!(
+        s.contains("winman on GitHub <https://github.com/cumulus13/winman>"),
+        "{s}"
+    );
+}

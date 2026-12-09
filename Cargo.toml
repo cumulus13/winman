@@ -1,0 +1,37 @@
+[package]
+name = "winman"
+version = "0.1.1"
+edition = "2021"
+authors = ["Hadi Cahyadi"]
+exclude = [".github/", "tests/"]
+homepage = "https://github.com/cumulus13/winman"
+description = "man for Windows (and everywhere): find and view man pages, Markdown, HTML and text docs from one central folder, with fruity colors"
+license = "MIT"
+# repository = "https://github.com/cumulus13/winman"
+readme = "README.md"
+keywords = ["man", "docs", "cli", "windows", "markdown"]
+categories = ["command-line-utilities"]
+
+[[bin]]
+name = "man"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
+clap-version-flag = "1.0.7"
+clap-color-help = "0.1.3"
+pulldown-cmark = { version = "0.12", default-features = false }
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }
+walkdir = "2"
+dirs = "5"
+flate2 = "1"
+unicode-width = "0.1"
+crossterm = "0.27"
+enable-ansi-support = "0.2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = 3

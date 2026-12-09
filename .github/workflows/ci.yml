@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: fmt
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: test
+        run: cargo test --all-targets
+
+      - name: build release
+        run: cargo build --release
+
+      - name: smoke test (real binary, temp docs folder)
+        run: |
+          set -euo pipefail
+          export WINMAN_HOME="${RUNNER_TEMP}/winman-docs"
+          export NO_COLOR=1
+          mkdir -p "$WINMAN_HOME"
+          printf '# Hello Tool\n\nSome *docs*.\n' > "$WINMAN_HOME/hello.md"
+          BIN=./target/release/man
+          "$BIN" --version
+          "$BIN" --no-pager hello | grep -q "Some docs"
+          "$BIN" --no-pager docs/man.1 | grep -q "EXIT STATUS"
+          "$BIN" -l | grep -q hello
+          "$BIN" -w hello | grep -q "hello.md"

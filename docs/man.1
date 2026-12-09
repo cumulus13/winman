@@ -1,0 +1,96 @@
+.TH MAN 1 "2026-12-08" "winman 0.1.0" "winman Manual"
+.SH NAME
+man \- find and view documentation from one central folder
+.SH SYNOPSIS
+.B man
+[\fIOPTIONS\fR] [\fISECTION\fR] \fINAME\fR...
+.br
+.B man
+.BR \-\-add " \fIPATH\fR... [" \-\-name " \fITOOL\fR]"
+.br
+.B man
+.BR \-k " \fIKEYWORD\fR"
+.SH DESCRIPTION
+.B man
+looks up \fINAME\fR in the winman documentation folders and displays the best match with colour and a pager.
+Documentation may be man pages (roff, mdoc, optionally gzipped), Markdown, HTML or plain text.
+A document matches when its file name (without extension and section) equals \fINAME\fR, or when it lives in a
+folder called \fINAME\fR. Matching ignores case and a trailing \fB.exe\fR.
+.PP
+If nothing matches and \fINAME\fR is an executable on \fBPATH\fR, \fBman\fR runs it with \fB\-\-help\fR and shows the output.
+.SH OPTIONS
+.TP
+.BR \-a ", " \-\-all
+Show every matching document instead of only the best one.
+.TP
+.BR \-w ", " \-\-where
+Print the paths of matching documents.
+.TP
+.BR \-r ", " \-\-raw
+Print the file without rendering.
+.TP
+.BR \-k ", " \-\-apropos " \fIKEYWORD\fR"
+Search names, folder names and one-line descriptions.
+.TP
+.BR \-l ", " \-\-list
+List all documents.
+.TP
+.BI \-\-add " PATH" ...
+Copy files or folders into the primary documentation folder.
+.TP
+.BI \-\-name " TOOL"
+With \fB\-\-add\fR, file the documents under \fITOOL\fR/.
+.TP
+.BI \-\-import " TOOL" ...
+Run \fITOOL\fR \fB\-\-help\fR and save the output as \fITOOL\fR.help.
+.TP
+.B \-\-init
+Create the primary folder and print its path.
+.TP
+.B \-\-paths
+Print the folders that are searched.
+.TP
+.BR \-t ", " \-\-type " \fIFORMAT\fR"
+Input format for files and standard input: man, md, html, text, help.
+.TP
+.BR \-T ", " \-\-theme " \fINAME\fR"
+Colour theme: fruity (default), monokai, native.
+.TP
+.BI \-\-color " WHEN"
+auto, always or never.
+.TP
+.BR \-W ", " \-\-width " \fICOLS\fR"
+Output width.
+.TP
+.BR \-P ", " \-\-pager " \fICMD\fR"
+External pager. \fB\-\-no\-pager\fR disables paging.
+.TP
+.B \-\-no\-fallback
+Do not run \fITOOL\fR \fB\-\-help\fR when no document is found.
+.SH FILES
+.TP
+.I %LOCALAPPDATA%\\winman\\docs
+Primary folder on Windows (\fI~/.local/share/winman/docs\fR on Linux).
+.SH ENVIRONMENT
+.TP
+.B WINMAN_HOME
+Primary documentation folder.
+.TP
+.B WINMAN_PATH
+Additional folders to search.
+.TP
+.B WINMAN_THEME, MAN_PAGER, PAGER, MANWIDTH, NO_COLOR, WINMAN_COLORS
+See the README.
+.SH EXIT STATUS
+0 on success, 1 if a document was not found or an error occurred, 2 when no arguments are given.
+.SH EXAMPLES
+.nf
+man \-\-add C:\\src\\mytool\\README.md \-\-name mytool
+man mytool
+man 1 git
+man \-k json
+.fi
+.SH SEE ALSO
+.UR https://github.com/cumulus13/winman
+winman on GitHub
+.UE
