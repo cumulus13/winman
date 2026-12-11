@@ -1,6 +1,6 @@
 [package]
 name = "winman"
-version = "0.1.3"
+version = "0.1.5"
 edition = "2021"
 authors = ["Hadi Cahyadi"]
 exclude = [".github/", "tests/"]
