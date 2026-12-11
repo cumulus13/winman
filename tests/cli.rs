@@ -75,7 +75,7 @@ fn matches_folder_name_and_prefers_man_over_markdown() {
     e.put("mytool/notes.txt", "plain notes\n");
     let s = out(&e.run(&["MyTool.exe"]));
     assert!(s.contains("Readme body."), "{s}");
-    assert!(s.contains("1 more"), "{s}");
+    assert!(s.contains("Also in mytool: notes"), "{s}");
 
     e.put("mytool.1", MAN_PAGE);
     let s = out(&e.run(&["mytool"]));
@@ -277,4 +277,109 @@ fn renders_its_own_man_page() {
         s.contains("winman on GitHub <https://github.com/cumulus13/winman>"),
         "{s}"
     );
+}
+
+fn hub(e: &Env) {
+    e.put("hub/README.md", "# Hub\n\nMain readme.\n");
+    e.put("hub/api.md", "# API\n\nPOST /notify sends things.\n");
+    e.put(
+        "hub/architecture.md",
+        "# Architecture\n\nDeduplication window.\n",
+    );
+    e.put("hub/configuration.md", "# Configuration\n\nconfig.yaml.\n");
+}
+
+#[test]
+fn topics_open_a_single_file() {
+    let e = Env::new("topics");
+    hub(&e);
+    let s = out(&e.run(&["hub"]));
+    assert!(
+        s.contains("Main readme.") && s.contains("Also in hub: api · architecture · configuration"),
+        "{s}"
+    );
+    assert!(!s.contains("POST /notify"));
+    for args in [
+        &["hub", "api"][..],
+        &["hub/api"],
+        &["HUB", "API"],
+        &["hub\\api"],
+    ] {
+        let s = out(&e.run(args));
+        assert!(
+            s.contains("POST /notify") && !s.contains("Main readme."),
+            "{args:?}: {s}"
+        );
+    }
+    assert!(out(&e.run(&["hub", "arch"])).contains("Deduplication window."));
+    let s = out(&e.run(&["hub", "conf", "api"]));
+    assert!(
+        s.contains("config.yaml.") && s.contains("POST /notify"),
+        "{s}"
+    );
+}
+
+#[test]
+fn unknown_and_ambiguous_topics() {
+    let e = Env::new("topics-bad");
+    hub(&e);
+    let o = e.run(&["hub", "show", "all"]);
+    assert_eq!(o.status.code(), Some(1));
+    let s = err(&o);
+    assert!(
+        s.contains("has no topic 'show'")
+            && s.contains("Topics: README, api, architecture, configuration"),
+        "{s}"
+    );
+    let o = e.run(&["hub", "a"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        err(&o).contains("ambiguous: api, architecture"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn two_tools_still_work_as_separate_names() {
+    let e = Env::new("two");
+    e.put("aa.md", "# aa\n\nfirst tool\n");
+    e.put("bb.md", "# bb\n\nsecond tool\n");
+    let s = out(&e.run(&["aa", "bb"]));
+    assert!(s.contains("first tool") && s.contains("second tool"), "{s}");
+}
+
+#[test]
+fn list_of_one_tool_and_grep() {
+    let e = Env::new("grep");
+    hub(&e);
+    e.put("other.md", "# other\n\nnothing here\n");
+    let s = out(&e.run(&["-l", "hub"]));
+    assert!(
+        s.contains("hub/api") && s.contains("hub/architecture") && !s.contains("other"),
+        "{s}"
+    );
+    let s = out(&e.run(&["-K", "dedup"]));
+    assert!(
+        s.contains("hub/architecture")
+            && s.contains("Deduplication window.")
+            && !s.contains("other"),
+        "{s}"
+    );
+    assert_eq!(e.run(&["-K", "zzzzzz"]).status.code(), Some(1));
+}
+
+#[test]
+fn remove_needs_yes() {
+    let e = Env::new("rm");
+    hub(&e);
+    let o = e.run(&["--remove", "hub"]);
+    assert!(out(&o).contains("would remove") && e.home.join("hub/api.md").exists());
+    let o = e.run(&["--remove", "hub", "--yes"]);
+    assert!(
+        o.status.success() && !e.home.join("hub").exists(),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(e.run(&["--remove", "hub", "-y"]).status.code(), Some(1));
 }

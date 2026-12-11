@@ -87,6 +87,7 @@ pub fn highlight(theme: &Theme, lang: Option<&str>, code: &str) -> Vec<Line> {
                         bold: s.font_style.contains(FontStyle::BOLD),
                         italic: s.font_style.contains(FontStyle::ITALIC),
                         underline: s.font_style.contains(FontStyle::UNDERLINE),
+                        reverse: false,
                     };
                     line.push(Span::new(txt, style));
                 }

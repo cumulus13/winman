@@ -7,7 +7,8 @@ src/
   index.rs       scan + classify files, name matching/ranking, descriptions, text decoding, .so aliases
   manage.rs      --init / --add / --import
   helpcap.rs     PATH lookup and `tool --help` capture (timeout, threads for pipes)
-  pager.rs       external pager or built-in pager (crossterm raw mode)
+  pager.rs       decides: print, external pager, or the built-in viewer
+  viewer.rs      full-screen pager: scrolling, regex search, highlight, help, resize (crossterm, alt screen)
   render/
     mod.rs       Style/Span/Line, ANSI output (truecolor / 256), strip_ansi
     theme.rs     palettes (fruity, monokai, native) -> UI styles + a syntect theme
@@ -32,6 +33,18 @@ tests/cli.rs     end-to-end tests with the real binary
 
 Because rendering produces styled spans first, width calculations are exact (Unicode width) and `--color never`
 is just "skip the SGR step".
+
+## Topics
+
+`index::topic()` narrows the docs matching a tool name by file stem: exact, else unique prefix, else unique substring.
+`main.rs` uses it for `man TOOL TOPIC` and `man TOOL/TOPIC`; if the second word is not a topic but is itself a tool, it is
+treated as a separate name.
+
+## Pager
+
+`main.rs` builds `Item`s (documents, notes, listings) and hands the pager a `render(cols) -> Vec<Line>` closure, so the viewer can
+re-wrap on resize. Search runs on the plain text of rendered lines; highlighting splits spans at match boundaries
+(`viewer::highlight_line`) and `View::screen()` is a pure function, which is how the viewer is unit-tested without a terminal.
 
 ## Adding a theme
 

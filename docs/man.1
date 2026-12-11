@@ -32,8 +32,17 @@ Print the file without rendering.
 .BR \-k ", " \-\-apropos " \fIKEYWORD\fR"
 Search names, folder names and one-line descriptions.
 .TP
-.BR \-l ", " \-\-list
-List all documents.
+.BR \-K ", " \-\-grep " \fIREGEX\fR"
+Search the text of every document; prints up to three matching lines per document with line numbers.
+.TP
+.BR \-s ", " \-\-search " \fIREGEX\fR"
+Open the pager at the first match, highlighted.
+.TP
+.BR \-l ", " \-\-list " [\fINAME\fR]"
+List all documents, or the documents of \fINAME\fR.
+.TP
+.BI \-\-remove " NAME" ...
+Delete the documents of \fINAME\fR from the primary folder. Lists what would be removed unless \fB\-\-yes\fR is given.
 .TP
 .BI \-\-add " PATH" ...
 Copy files or folders into the primary documentation folder.
@@ -67,6 +76,28 @@ External pager. \fB\-\-no\-pager\fR disables paging.
 .TP
 .B \-\-no\-fallback
 Do not run \fITOOL\fR \fB\-\-help\fR when no document is found.
+.SH TOPICS
+A tool may have several files, for example \fIgntp-hub/README.md\fR, \fIgntp-hub/api.md\fR.
+.B man
+.I gntp-hub
+shows the main document and lists the others;
+.B man
+.I gntp-hub api
+or
+.B man
+.I gntp-hub/api
+shows one. A unique prefix of the file name is enough.
+.SH PAGER
+The built-in pager understands:
+.TP
+.B j k space b d u g G
+Scroll by line, page, half page; go to top or bottom.
+.TP
+.B /regex ?regex n N
+Search forward or backward and repeat. Patterns are regular expressions with smart case.
+.TP
+.B Esc h q
+Clear the highlight, show help, quit.
 .SH FILES
 .TP
 .I %LOCALAPPDATA%\\winman\\docs

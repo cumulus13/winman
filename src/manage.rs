@@ -127,3 +127,54 @@ pub fn import(tools: &[String], primary: &Path) -> usize {
     }
     failures
 }
+
+/// Delete docs for each NAME from the primary folder (`<primary>/NAME/` and flat `NAME.*` files).
+/// Without `yes` it only lists what would be removed. Returns the number of failures
+/// (names with nothing to remove count as failures).
+pub fn remove(names: &[String], primary: &Path, yes: bool) -> usize {
+    let mut failures = 0;
+    for name in names {
+        let n = crate::index::norm_name(name);
+        let mut targets: Vec<PathBuf> = Vec::new();
+        if let Ok(rd) = fs::read_dir(primary) {
+            for e in rd.flatten() {
+                let p = e.path();
+                let fname = e.file_name().to_string_lossy().to_ascii_lowercase();
+                if p.is_dir() {
+                    if fname == n {
+                        targets.push(p);
+                    }
+                } else if classify(&p).is_some_and(|c| c.0.to_ascii_lowercase() == n) {
+                    targets.push(p);
+                }
+            }
+        }
+        if targets.is_empty() {
+            eprintln!("man: {name}: nothing to remove in {}", primary.display());
+            failures += 1;
+            continue;
+        }
+        for t in targets {
+            if !yes {
+                println!("would remove {}", t.display());
+                continue;
+            }
+            let res = if t.is_dir() {
+                fs::remove_dir_all(&t)
+            } else {
+                fs::remove_file(&t)
+            };
+            match res {
+                Ok(()) => println!("removed {}", t.display()),
+                Err(e) => {
+                    eprintln!("man: {}: {e}", t.display());
+                    failures += 1;
+                }
+            }
+        }
+    }
+    if !yes {
+        eprintln!("(dry run: add --yes to delete)");
+    }
+    failures
+}

@@ -21,6 +21,7 @@ pub struct Style {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub reverse: bool,
 }
 
 impl Style {
@@ -54,6 +55,7 @@ impl Style {
             bold: self.bold || o.bold,
             italic: self.italic || o.italic,
             underline: self.underline || o.underline,
+            reverse: self.reverse || o.reverse,
         }
     }
     pub fn is_plain(&self) -> bool {
@@ -113,7 +115,15 @@ pub fn to_ansi(lines: &[Line], mode: ColorMode) -> String {
     for line in lines {
         let mut cur: Option<(Style, String)> = None;
         let emit = |out: &mut String, st: Style, text: &str| {
-            if mode == ColorMode::None || st.is_plain() {
+            if mode == ColorMode::None {
+                if st.reverse {
+                    out.push_str("\x1b[7m");
+                    out.push_str(text);
+                    out.push_str("\x1b[0m");
+                } else {
+                    out.push_str(text);
+                }
+            } else if st.is_plain() {
                 out.push_str(text);
             } else {
                 out.push_str(&sgr(&st, mode));
@@ -150,6 +160,9 @@ fn sgr(st: &Style, mode: ColorMode) -> String {
     }
     if st.underline {
         p.push("4".into());
+    }
+    if st.reverse {
+        p.push("7".into());
     }
     if let Some(c) = st.fg {
         p.push(color_code(38, c, mode));

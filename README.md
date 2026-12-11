@@ -9,8 +9,10 @@ are in — and shows them in colour (default theme: Pygments' **`fruity`**), wit
 ```
 man tmux            # man page (roff / mdoc, also .gz)
 man ripgrep         # README.md rendered: headings, tables, highlighted code blocks
+man gntp-hub api    # one file of a tool's docs folder (also: man gntp-hub/api)
 man 5 crontab       # a specific section
 man -k json         # search names + descriptions
+man -K "dedup\w+"   # search inside the text of every doc
 man cargo           # no docs? falls back to `cargo --help`, coloured
 ```
 
@@ -45,6 +47,24 @@ man --add mytool.1                             :: man pages carry their own name
 man --import cargo rustc                       :: save `cargo --help` etc. as docs
 man mytool
 ```
+
+## Opening one file of a tool
+
+A tool can have many files (`gntp-hub/README.md`, `api.md`, `architecture.md`, …).
+
+```
+man gntp-hub              # the main doc (README); the other topics are listed at the bottom
+man gntp-hub api          # one topic = a file name
+man gntp-hub/api          # same (also gntp-hub\api)
+man gntp-hub arch         # a unique prefix (or substring) is enough; ambiguous ones list the candidates
+man gntp-hub conf api     # several topics in a row
+man -l gntp-hub           # list all files of the tool with descriptions
+man -a gntp-hub           # show every file, one after another
+man -w gntp-hub api       # print the path
+```
+
+Unknown topic → the error lists the topics that exist. `man ls cat` (two different tools) still works: a second word that
+is not a topic of the first tool is looked up as its own tool.
 
 ## Where do docs live? Is a folder structure required?
 
@@ -85,10 +105,13 @@ man [OPTIONS] [SECTION] NAME...
   -w, --where              print matching file paths
   -r, --raw                print the file unrendered
   -k, --apropos KEYWORD    search names, folders and one-line descriptions
-  -l, --list               list everything in the docs folders
+  -K, --grep REGEX         search the text of every doc (first 3 hits per doc, with line numbers)
+  -s, --search REGEX       open the pager at the first match (highlighted)
+  -l, --list [NAME]        list everything in the docs folders, or the docs of NAME
 
       --add PATH...        copy files/folders into the docs folder (use --name TOOL to file them under TOOL/)
       --import TOOL...     run `TOOL --help` and save it as TOOL.help
+      --remove NAME...     delete a tool's docs from the primary folder (dry run; add -y/--yes to delete)
       --init               create the docs folder
       --paths              print searched folders
       --no-fallback        do not run `TOOL --help` when no doc exists
@@ -102,8 +125,25 @@ man [OPTIONS] [SECTION] NAME...
 Environment: `WINMAN_HOME`, `WINMAN_PATH`, `WINMAN_THEME`, `MAN_PAGER`/`PAGER`, `MANWIDTH`, `NO_COLOR`,
 `WINMAN_COLORS` (`truecolor` | `256` | `none`).
 
-Pager: `MAN_PAGER`/`PAGER` if set (e.g. `less` from Git for Windows), otherwise a built-in pager
-(`space` next page, `enter` next line, `G` end, `q` quit). Output that fits the screen, or goes to a pipe/file, is not paged.
+Output that fits the screen, or goes to a pipe/file, is not paged. Otherwise `MAN_PAGER`/`PAGER` is used if set
+(e.g. `less` from Git for Windows), else the built-in full-screen pager below. Passing `-s REGEX` always uses the built-in pager.
+
+### The built-in pager (less / vim keys)
+
+| Keys | Action |
+|---|---|
+| `j` `k` `↓` `↑` `Enter` | line down / up |
+| `space` `f` `PgDn` · `b` `PgUp` | page down · page up |
+| `d` · `u` | half page down · up |
+| `g` `Home` · `G` `End` | top · bottom |
+| `/regex` Enter · `?regex` Enter | search forward · backward (all matches highlighted, current one in orange) |
+| `n` · `N` | next · previous match (wraps around, with a message) |
+| `Esc` | clear highlight |
+| `h` `F1` · `r` `Ctrl-L` · `q` `Ctrl-C` | help · redraw · quit |
+
+Patterns are regular expressions, smart-case (case-insensitive unless the pattern contains an uppercase letter);
+an invalid regex is searched literally. The status line shows position, `%`/`END` and `[current/total]` matches.
+The screen re-wraps when the terminal is resized. Works with `NO_COLOR` (matches are shown in reverse video).
 
 ### The `--help` fallback
 

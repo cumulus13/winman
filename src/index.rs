@@ -476,6 +476,59 @@ pub fn search<'a>(docs: &'a [Doc], kw: &str) -> Vec<&'a Doc> {
     out
 }
 
+/// File stem as written on disk (original case), used as a topic name.
+pub fn topic_label(d: &Doc) -> String {
+    classify(&d.path)
+        .map(|c| c.0)
+        .unwrap_or_else(|| d.stem.clone())
+}
+
+pub enum Topic<'a> {
+    Found(Vec<&'a Doc>),
+    Ambiguous(Vec<&'a Doc>),
+    NotFound,
+}
+
+/// Pick docs among `hits` (all docs matching a tool name) by topic: exact stem, else a unique
+/// prefix, else a unique substring.
+pub fn topic<'a>(hits: &[&'a Doc], t: &str) -> Topic<'a> {
+    let n = norm_name(t);
+    let pick = |f: &dyn Fn(&str) -> bool| -> Vec<&'a Doc> {
+        hits.iter().copied().filter(|d| f(&d.stem)).collect()
+    };
+    let exact = pick(&|s| s == n);
+    if !exact.is_empty() {
+        return Topic::Found(exact);
+    }
+    for f in [
+        &(|s: &str| s.starts_with(&n)) as &dyn Fn(&str) -> bool,
+        &|s: &str| s.contains(&n),
+    ] {
+        let m = pick(f);
+        let mut stems: Vec<&str> = m.iter().map(|d| d.stem.as_str()).collect();
+        stems.sort();
+        stems.dedup();
+        match stems.len() {
+            0 => continue,
+            1 => return Topic::Found(m),
+            _ => return Topic::Ambiguous(m),
+        }
+    }
+    Topic::NotFound
+}
+
+/// Distinct topic names (original case) of `hits`, in rank order.
+pub fn topic_names(hits: &[&Doc]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for d in hits {
+        let l = topic_label(d);
+        if !v.iter().any(|x| x.eq_ignore_ascii_case(&l)) {
+            v.push(l);
+        }
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,5 +641,49 @@ mod tests {
         assert_eq!(decode_text(&u16le).unwrap(), "hi");
         assert!(decode_text(&[0, 1, 2]).is_err());
         assert_eq!(decode_text(b"N\x08NAME").unwrap(), "NAME");
+    }
+
+    #[test]
+    fn topics() {
+        let mk = |p: &str| {
+            let path = PathBuf::from(format!("/r/{p}"));
+            let (stem, section, format, gz) = classify(&path).unwrap();
+            let rel = path.strip_prefix("/r").unwrap().to_path_buf();
+            let ancestors = rel
+                .parent()
+                .unwrap()
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+                .collect();
+            Doc {
+                path,
+                root: PathBuf::from("/r"),
+                stem: stem.to_ascii_lowercase(),
+                section,
+                format,
+                gz,
+                ancestors,
+            }
+        };
+        let docs = [
+            mk("hub/README.md"),
+            mk("hub/api.md"),
+            mk("hub/architecture.md"),
+            mk("hub/gntp-protocol.md"),
+        ];
+        let hits: Vec<&Doc> = docs.iter().collect();
+        assert!(
+            matches!(topic(&hits, "API"), Topic::Found(v) if v.len() == 1 && v[0].stem == "api")
+        );
+        assert!(matches!(topic(&hits, "arch"), Topic::Found(v) if v[0].stem == "architecture"));
+        assert!(
+            matches!(topic(&hits, "protocol"), Topic::Found(v) if v[0].stem == "gntp-protocol")
+        );
+        assert!(matches!(topic(&hits, "a"), Topic::Ambiguous(_)));
+        assert!(matches!(topic(&hits, "zzz"), Topic::NotFound));
+        assert_eq!(
+            topic_names(&hits),
+            vec!["README", "api", "architecture", "gntp-protocol"]
+        );
     }
 }
