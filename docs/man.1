@@ -39,7 +39,23 @@ Search the text of every document; prints up to three matching lines per documen
 Open the pager at the first match, highlighted.
 .TP
 .BR \-l ", " \-\-list " [\fINAME\fR]"
-List all documents, or the documents of \fINAME\fR.
+List one line per tool (name, number of documents, description). With \fB\-a\fR list every file; with \fINAME\fR list the files of that tool.
+.TP
+.BR \-i ", " \-\-pick " [\fIWORDS\fR]"
+Interactive picker: type to filter (words are ANDed over name and description), arrows to move, Enter to open, Esc to cancel.
+A bare \fBman\fR in a terminal starts it.
+.TP
+.BR \-\-names " [\fITOOL\fR]"
+Print tool names, or the topics of \fITOOL\fR, one per line (for shell completion).
+.TP
+.BI \-\-completions " SHELL"
+Print a completion script for bash, zsh or fish.
+.TP
+.B \-\-doctor
+Print diagnostics: terminal, colours, pager, folders.
+.TP
+.B \-\-keep
+Leave the document on screen after quitting the pager.
 .TP
 .BI \-\-remove " NAME" ...
 Delete the documents of \fINAME\fR from the primary folder. Lists what would be removed unless \fB\-\-yes\fR is given.

@@ -1,10 +1,12 @@
 //! man — a `man` for Windows (and everywhere else).
 
+mod cache;
 mod config;
 mod helpcap;
 mod index;
 mod manage;
 mod pager;
+mod picker;
 mod render;
 mod viewer;
 
@@ -75,9 +77,29 @@ struct Cli {
     #[arg(short = 's', long = "search", value_name = "REGEX")]
     search: Option<String>,
 
-    /// List docs (all, or those of NAME)
+    /// List tools with doc counts (with -a: every file; with NAME: the files of NAME)
     #[arg(short = 'l', long = "list")]
     list: bool,
+
+    /// Interactive picker: type to filter, Enter to open (also the default for a bare `man` in a terminal)
+    #[arg(short = 'i', long = "pick")]
+    pick: bool,
+
+    /// Print tool names (or the topics of NAME) one per line, for shell completion
+    #[arg(long)]
+    names: bool,
+
+    /// Print a completion script: bash, zsh or fish
+    #[arg(long, value_name = "SHELL")]
+    completions: Option<String>,
+
+    /// Print diagnostics (terminal, colours, pager, folders) for bug reports
+    #[arg(long)]
+    doctor: bool,
+
+    /// After quitting the pager, leave the document on screen (like `less -X`)
+    #[arg(long, env = "WINMAN_KEEP")]
+    keep: bool,
 
     /// Print the path(s) of matching docs instead of showing them
     #[arg(short = 'w', long = "where")]
@@ -253,25 +275,8 @@ fn build_items(items: &[Item], th: &Theme, width: usize) -> Vec<Line> {
     out
 }
 
-/// Name shown in listings: `tool` for a README, `tool/topic` for other files in a tool folder.
-fn list_label(d: &Doc) -> String {
-    let base = index::display_name(d);
-    if index::is_generic_name(&d.stem) {
-        return base;
-    }
-    let parent = d
-        .ancestors
-        .iter()
-        .rev()
-        .find(|a| !(a.starts_with("man") && a.len() > 3 && index::is_section(&a[3..])));
-    match parent {
-        Some(p) => format!("{p}/{}", index::topic_label(d)),
-        None => index::topic_label(d),
-    }
-}
-
 fn listing(th: &Theme, found: &[&Doc]) -> Vec<Line> {
-    let label_of = |d: &Doc| list_label(d);
+    let label_of = |d: &Doc| d.label.clone();
     let sec_len = |d: &Doc| d.section.as_ref().map_or(0, |s| s.len() + 2);
     let namew = found
         .iter()
@@ -301,10 +306,131 @@ fn listing(th: &Theme, found: &[&Doc]) -> Vec<Line> {
         .collect()
 }
 
+fn tools_listing(th: &Theme, docs: &[Doc]) -> Vec<Line> {
+    let tools = index::tools(docs);
+    let namew = tools
+        .iter()
+        .map(|t| t.key.chars().count())
+        .max()
+        .unwrap_or(8)
+        .clamp(8, 36);
+    tools
+        .iter()
+        .map(|t| {
+            let pad = namew.saturating_sub(t.key.chars().count());
+            let n = if t.count == 1 {
+                "1 doc".to_string()
+            } else {
+                format!("{} docs", t.count)
+            };
+            vec![
+                Span::new(t.key.clone(), th.flag),
+                Span::plain(" ".repeat(pad + 2)),
+                Span::new(format!("{n:<8}"), th.dim),
+                Span::new(format!("{:<5}", t.best.format.label()), th.arg),
+                Span::plain("  "),
+                Span::new(index::describe(t.best), th.text),
+            ]
+        })
+        .collect()
+}
+
+fn doctor(roots: &[PathBuf], primary: &Path) {
+    use crossterm::terminal;
+    println!(
+        "winman {}  ({} {})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    println!("stdin tty : {}", std::io::stdin().is_terminal());
+    println!("stdout tty: {}", std::io::stdout().is_terminal());
+    println!("size      : {:?}", terminal::size().ok());
+    println!(
+        "color     : {:?} (NO_COLOR={:?} TERM={:?} COLORTERM={:?} WT_SESSION={})",
+        color_depth(),
+        std::env::var("NO_COLOR").ok(),
+        std::env::var("TERM").ok(),
+        std::env::var("COLORTERM").ok(),
+        std::env::var_os("WT_SESSION").is_some()
+    );
+    println!(
+        "pager env : MAN_PAGER={:?} PAGER={:?}",
+        std::env::var("MAN_PAGER").ok(),
+        std::env::var("PAGER").ok()
+    );
+    match terminal::enable_raw_mode() {
+        Ok(()) => {
+            let _ = terminal::disable_raw_mode();
+            println!("raw mode  : ok (built-in pager/picker should work)");
+        }
+        Err(e) => {
+            println!("raw mode  : FAILED ({e}) -> built-in pager/picker fall back to plain output")
+        }
+    }
+    let docs = index::scan(roots);
+    println!(
+        "docs      : {} files, {} tools",
+        docs.len(),
+        index::tools(&docs).len()
+    );
+    for r in roots {
+        println!(
+            "  {}{}{}",
+            r.display(),
+            if r == primary { "  (primary)" } else { "" },
+            if r.is_dir() { "" } else { "  [missing]" }
+        );
+    }
+    println!("cache     : {:?}", cache::file());
+}
+
+const BASH_COMPLETION: &str = r#"_winman_man() {
+  local cur="${COMP_WORDS[COMP_CWORD]}" i first=""
+  if [[ "$cur" == -* ]]; then
+    COMPREPLY=($(compgen -W "--add --all --apropos --color --completions --doctor --grep --help --import --init --keep --list --name --names --no-fallback --no-pager --pager --paths --pick --raw --remove --search --theme --themes --type --version --where --width --yes" -- "$cur"))
+    return
+  fi
+  for ((i=1; i<COMP_CWORD; i++)); do
+    [[ "${COMP_WORDS[i]}" != -* ]] && { first="${COMP_WORDS[i]}"; break; }
+  done
+  if [[ -z "$first" ]]; then
+    COMPREPLY=($(compgen -W "$(man --names 2>/dev/null)" -- "$cur"))
+  else
+    COMPREPLY=($(compgen -W "$(man --names "$first" 2>/dev/null)" -- "$cur"))
+  fi
+}
+complete -F _winman_man man
+"#;
+
+const ZSH_COMPLETION: &str = r#"#compdef man
+_winman_man() {
+  local -a words_list
+  if [[ $CURRENT -eq 2 ]]; then
+    words_list=(${(f)"$(man --names 2>/dev/null)"})
+  else
+    words_list=(${(f)"$(man --names ${words[2]} 2>/dev/null)"})
+  fi
+  _describe 'doc' words_list
+}
+compdef _winman_man man
+"#;
+
+const FISH_COMPLETION: &str = r#"function __winman_names
+    set -l toks (commandline -opc)
+    if test (count $toks) -le 1
+        man --names 2>/dev/null
+    else
+        man --names $toks[2] 2>/dev/null
+    end
+end
+complete -c man -f -a '(__winman_names)'
+"#;
+
 fn grep_docs(docs: &[Doc], pat: &str, th: &Theme) -> (Vec<Line>, usize) {
     let re = viewer::build_regex(pat);
     let mut sorted: Vec<&Doc> = docs.iter().collect();
-    sorted.sort_by_key(|d| (list_label(d), d.path.clone()));
+    sorted.sort_by_key(|d| (d.label.clone(), d.path.clone()));
     let mut out: Vec<Line> = Vec::new();
     let mut ndocs = 0;
     for d in sorted {
@@ -322,7 +448,7 @@ fn grep_docs(docs: &[Doc], pat: &str, th: &Theme) -> (Vec<Line>, usize) {
             .map(|s| format!("({s})"))
             .unwrap_or_default();
         out.push(vec![
-            Span::new(list_label(d), th.flag),
+            Span::new(d.label.clone(), th.flag),
             Span::new(sec, th.dim),
             Span::plain("  "),
             Span::new(d.format.label(), th.arg),
@@ -448,7 +574,25 @@ impl Run<'_> {
     }
 
     fn plain_name(&mut self, name: &str, section: Option<&str>) {
-        let hits = index::find(self.docs, name, section);
+        let mut hits = index::find(self.docs, name, section);
+        let mut tool = name.to_string();
+        if hits.is_empty() && section.is_none() {
+            match index::prefix_tools(self.docs, name).as_slice() {
+                [only] => {
+                    hits = index::find(self.docs, only, None);
+                    tool = only.clone();
+                    if !self.cli.where_ {
+                        self.items.push(Item::Note(format!("({name} → {only})")));
+                    }
+                }
+                [] => {}
+                many => {
+                    self.code = 1;
+                    eprintln!("man: '{name}' is ambiguous: {}", many.join(", "));
+                    return;
+                }
+            }
+        }
         if self.cli.where_ {
             if hits.is_empty() {
                 self.code = 1;
@@ -462,9 +606,9 @@ impl Run<'_> {
             return;
         }
         if self.cli.all {
-            self.show_docs(name, &hits, &[]);
+            self.show_docs(&tool, &hits, &[]);
         } else {
-            self.show_docs(name, &hits[..1], &hits[1..]);
+            self.show_docs(&tool, &hits[..1], &hits[1..]);
         }
     }
 
@@ -550,6 +694,43 @@ fn run() -> Result<i32, String> {
         ));
     }
 
+    if cli.doctor {
+        doctor(&roots, &primary);
+        return Ok(0);
+    }
+    if let Some(sh) = &cli.completions {
+        let script = match sh.to_ascii_lowercase().as_str() {
+            "bash" => BASH_COMPLETION,
+            "zsh" => ZSH_COMPLETION,
+            "fish" => FISH_COMPLETION,
+            other => return Err(format!("unknown shell '{other}' (bash, zsh, fish)")),
+        };
+        print!("{script}");
+        return Ok(0);
+    }
+    if cli.names {
+        let docs = index::scan(&roots);
+        match cli.args.first() {
+            None => {
+                for t in index::tools(&docs) {
+                    println!("{}", t.key);
+                }
+            }
+            Some(tool) => {
+                let hits = index::find(&docs, tool, None);
+                // lower-case stems: topic lookup is case-insensitive and shells match prefixes
+                let mut seen: Vec<String> = Vec::new();
+                for d in &hits {
+                    if !seen.contains(&d.stem) {
+                        seen.push(d.stem.clone());
+                        println!("{}", d.stem);
+                    }
+                }
+            }
+        }
+        return Ok(0);
+    }
+
     let th = theme::by_name(&cli.theme).ok_or_else(|| {
         format!(
             "unknown theme '{}' (try: {})",
@@ -575,6 +756,7 @@ fn run() -> Result<i32, String> {
                 title: title.to_string(),
                 pattern,
                 external: cli.pager.clone().or_else(|| std::env::var("PAGER").ok()),
+                keep: cli.keep,
             };
             pager::show(&render, mode, tw, rows, &opts).map_err(|e| e.to_string())
         } else {
@@ -594,21 +776,37 @@ fn run() -> Result<i32, String> {
             output(&[Item::Static(lines)], "grep", None)?;
             return Ok(0);
         }
+        // `man -l` (no name, no -a): one line per tool
+        if cli.list && cli.apropos.is_none() && cli.args.is_empty() && !cli.all {
+            if docs.is_empty() {
+                eprintln!("man: no docs yet. Folder: {}\n     add some: man --add FILE-OR-FOLDER [--name TOOL]", primary.display());
+                return Ok(1);
+            }
+            output(&[Item::Static(tools_listing(&th, &docs))], "tools", None)?;
+            return Ok(0);
+        }
         let found: Vec<&Doc> = if let Some(k) = &cli.apropos {
             index::search(&docs, k)
         } else if !cli.args.is_empty() {
             let mut v: Vec<&Doc> = Vec::new();
             for a in &cli.args {
-                for d in index::find(&docs, a, None) {
+                let mut hits = index::find(&docs, a, None);
+                if hits.is_empty() {
+                    if let [only] = index::prefix_tools(&docs, a).as_slice() {
+                        hits = index::find(&docs, only, None);
+                    }
+                }
+                for d in hits {
                     if !v.iter().any(|x| x.path == d.path) {
                         v.push(d);
                     }
                 }
             }
+            v.sort_by_key(|d| (d.label.clone(), d.path.clone()));
             v
         } else {
             let mut v: Vec<&Doc> = docs.iter().collect();
-            v.sort_by_key(|d| (list_label(d), d.path.clone()));
+            v.sort_by_key(|d| (d.label.clone(), d.path.clone()));
             v
         };
         if found.is_empty() {
@@ -622,6 +820,34 @@ fn run() -> Result<i32, String> {
             return Ok(1);
         }
         output(&[Item::Static(listing(&th, &found))], "list", None)?;
+        return Ok(0);
+    }
+
+    if cli.pick
+        || (cli.args.is_empty() && std::io::stdin().is_terminal() && stdout_tty && !cli.no_pager)
+    {
+        if docs.is_empty() {
+            eprintln!("man: no docs yet. Folder: {}\n     add some: man --add FILE-OR-FOLDER [--name TOOL]", primary.display());
+            return Ok(1);
+        }
+        let mut order: Vec<&Doc> = docs.iter().collect();
+        order.sort_by_key(|d| (d.label.to_ascii_lowercase(), d.path.clone()));
+        let entries: Vec<picker::Entry> = order
+            .iter()
+            .map(|d| picker::Entry::new(d.label.clone(), d.format.label(), index::describe(d)))
+            .collect();
+        let query = cli.args.join(" ");
+        let picked = picker::run(entries, th.clone(), mode, &query)
+            .map_err(|e| format!("picker: {e} (try `man --doctor`)"))?;
+        let Some(i) = picked else { return Ok(0) };
+        let d = order[i];
+        let text = index::load(d)?;
+        let items = [Item::Doc {
+            fmt: d.format,
+            text,
+            raw: cli.raw,
+        }];
+        output(&items, &d.label, cli.search.clone())?;
         return Ok(0);
     }
 
@@ -751,5 +977,6 @@ fn main() {
             1
         }
     };
+    cache::save();
     std::process::exit(code);
 }

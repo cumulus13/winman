@@ -6,15 +6,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 struct Env {
+    root: PathBuf,
     home: PathBuf,
 }
 
 impl Env {
     fn new(tag: &str) -> Env {
-        let home = std::env::temp_dir().join(format!("winman-test-{}-{}", tag, std::process::id()));
-        let _ = fs::remove_dir_all(&home);
+        let root = std::env::temp_dir().join(format!("winman-test-{}-{}", tag, std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("docs");
         fs::create_dir_all(&home).unwrap();
-        Env { home }
+        Env { root, home }
     }
 
     fn put(&self, rel: &str, content: &str) {
@@ -26,6 +28,7 @@ impl Env {
     fn cmd(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_man"));
         c.env("WINMAN_HOME", &self.home)
+            .env("WINMAN_CACHE", self.root.join("cache"))
             .env_remove("WINMAN_PATH")
             .env_remove("MAN_PAGER")
             .env_remove("PAGER")
@@ -42,7 +45,7 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.home);
+        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -109,11 +112,11 @@ fn where_and_not_found() {
     e.put("pipinfo.md", "# pipinfo\n");
     let o = e.run(&["-w", "pipinfo"]);
     assert!(out(&o).trim().ends_with("pipinfo.md"));
-    let o = e.run(&["--no-fallback", "pipinf"]);
+    let o = e.run(&["--no-fallback", "pipnfo"]);
     assert_eq!(o.status.code(), Some(1));
     let s = err(&o);
     assert!(
-        s.contains("no manual entry for 'pipinf'") && s.contains("did you mean: pipinfo"),
+        s.contains("no manual entry for 'pipnfo'") && s.contains("did you mean: pipinfo"),
         "{s}"
     );
 }
@@ -136,11 +139,15 @@ fn list_and_apropos() {
     let e = Env::new("list");
     e.put("mytool.1", MAN_PAGE);
     e.put("other.md", "# other\n\nSomething about widgets.\n");
+    // default: one line per tool
     let s = out(&e.run(&["-l"]));
     assert!(
-        s.contains("mytool(1)") && s.contains("frobnicates things"),
+        s.contains("mytool") && s.contains("1 doc") && s.contains("frobnicates things"),
         "{s}"
     );
+    // -l -a: every file
+    let s = out(&e.run(&["-l", "-a"]));
+    assert!(s.contains("mytool(1)") && s.contains("other"), "{s}");
     let s = out(&e.run(&["-k", "widgets"]));
     assert!(s.contains("other") && !s.contains("mytool"), "{s}");
     assert_eq!(e.run(&["-k", "zzzzzz"]).status.code(), Some(1));
@@ -382,4 +389,147 @@ fn remove_needs_yes() {
         err(&o)
     );
     assert_eq!(e.run(&["--remove", "hub", "-y"]).status.code(), Some(1));
+}
+
+fn mpd(e: &Env) {
+    e.put("mpd-lyrics/README.md", "# mpd-lyrics\n\nSynchronised lyrics for [MPD](https://www.musicpd.org/) in your terminal.\n");
+    e.put(
+        "mpd-lyrics/USAGE.md",
+        "# Usage\n\nShows `fade.lines` lines around the current one.\n",
+    );
+    e.put(
+        "mpd-lyrics/ARCHITECTURE.md",
+        "# Architecture\n\nA set of small packages.\n",
+    );
+    e.put(
+        "mpd-lyrics/TROUBLESHOOTING.md",
+        "# Troubleshooting\n\nStart with:\n\n```\nmpd-lyrics -v\n```\n",
+    );
+    e.put(
+        "mpd-lyrics/INTEGRATIONS.md",
+        "# Integrations\n\n`-pipe` turns mpd-lyrics into a headless source of lines.\n",
+    );
+}
+
+#[test]
+fn every_file_has_its_own_label_in_listings() {
+    let e = Env::new("labels");
+    mpd(&e);
+    let s = out(&e.run(&["-l", "mpd-lyrics"]));
+    for want in [
+        "mpd-lyrics ",
+        "mpd-lyrics/USAGE",
+        "mpd-lyrics/ARCHITECTURE",
+        "mpd-lyrics/TROUBLESHOOTING",
+        "mpd-lyrics/INTEGRATIONS",
+    ] {
+        assert!(s.contains(want), "missing {want}: {s}");
+    }
+    assert_eq!(s.lines().count(), 5, "{s}");
+    assert!(
+        s.contains("Synchronised lyrics for MPD in your terminal"),
+        "{s}"
+    );
+    assert!(
+        s.contains("Troubleshooting") && !s.contains("Start with:"),
+        "{s}"
+    );
+    assert!(s.contains("-pipe turns mpd-lyrics"), "{s}");
+    // default -l groups per tool
+    let s = out(&e.run(&["-l"]));
+    assert_eq!(s.lines().count(), 1, "{s}");
+    assert!(s.contains("mpd-lyrics") && s.contains("5 docs"), "{s}");
+}
+
+#[test]
+fn usage_topic_prints_the_usage_file() {
+    let e = Env::new("usage");
+    mpd(&e);
+    let s = out(&e.run(&["mpd-lyrics", "usage"]));
+    assert!(
+        s.contains("Shows fade.lines lines around the current one."),
+        "{s}"
+    );
+    assert!(!s.contains("Synchronised lyrics"), "{s}");
+}
+
+#[test]
+fn unique_tool_prefix_and_ambiguity() {
+    let e = Env::new("prefix");
+    mpd(&e);
+    e.put("mpv-helper.md", "# mpv-helper\n\nhelper text\n");
+    let s = out(&e.run(&["mpd"]));
+    assert!(
+        s.contains("(mpd → mpd-lyrics)") && s.contains("Synchronised lyrics"),
+        "{s}"
+    );
+    let o = e.run(&["--no-fallback", "mp"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(
+        err(&o).contains("ambiguous: mpd-lyrics, mpv-helper"),
+        "{}",
+        err(&o)
+    );
+    // a section filter never triggers prefix guessing (and must not loop)
+    assert_eq!(e.run(&["--no-fallback", "3", "mpd"]).status.code(), Some(1));
+}
+
+#[test]
+fn names_for_completion() {
+    let e = Env::new("names");
+    mpd(&e);
+    e.put("tmux.1", MAN_PAGE);
+    let s = out(&e.run(&["--names"]));
+    assert_eq!(
+        s.lines().collect::<Vec<_>>(),
+        vec!["mpd-lyrics", "tmux"],
+        "{s}"
+    );
+    let s = out(&e.run(&["--names", "mpd-lyrics"]));
+    assert!(
+        s.lines().any(|l| l == "usage") && s.lines().any(|l| l == "readme"),
+        "{s}"
+    );
+    let s = out(&e.run(&["--completions", "bash"]));
+    assert!(s.contains("complete -F _winman_man man"), "{s}");
+    assert!(out(&e.run(&["--completions", "fish"])).contains("complete -c man"));
+    assert_eq!(e.run(&["--completions", "nope"]).status.code(), Some(1));
+}
+
+#[test]
+fn description_cache_is_written_and_reused() {
+    let e = Env::new("cache");
+    mpd(&e);
+    assert!(out(&e.run(&["-l", "-a"])).contains("mpd-lyrics/USAGE"));
+    let cache = e.root.join("cache/desc.tsv");
+    let first = fs::read_to_string(&cache).expect("cache written");
+    assert!(
+        first.starts_with("winman-desc-v2\n") && first.contains("USAGE.md"),
+        "{first}"
+    );
+    // a changed file is re-described, an untouched one is served from the cache
+    e.put(
+        "mpd-lyrics/USAGE.md",
+        "# Usage\n\nCompletely different words here for the description.\n",
+    );
+    let s = out(&e.run(&["-l", "-a"]));
+    assert!(s.contains("Completely different words"), "{s}");
+}
+
+#[test]
+fn doctor_and_pager_none() {
+    let e = Env::new("doctor");
+    mpd(&e);
+    let s = out(&e.run(&["--doctor"]));
+    assert!(
+        s.contains("winman 0.3.0") && s.contains("5 files, 1 tools"),
+        "{s}"
+    );
+    let o = e
+        .cmd()
+        .args(["--no-pager", "mpd-lyrics", "usage"])
+        .env("MAN_PAGER", "none")
+        .output()
+        .unwrap();
+    assert!(out(&o).contains("fade.lines"));
 }

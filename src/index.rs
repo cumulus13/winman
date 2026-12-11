@@ -1,8 +1,10 @@
 //! Scanning the doc folders, classifying files, name matching and descriptions.
 
 use crate::render::roff;
+use regex::Regex;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use walkdir::WalkDir;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +56,10 @@ pub struct Doc {
     pub format: Format,
     pub gz: bool,
     pub ancestors: Vec<String>,
+    /// Unique, human-facing name: `tool`, `tool/topic`, `tool/sub/topic` (README collapses to its folder).
+    pub label: String,
+    /// Lower-case relative path without extension, `/`-separated (for `tool docs/readme` lookups).
+    pub rel: String,
 }
 
 const MD: &[&str] = &["md", "markdown", "mdown", "mkd"];
@@ -147,6 +153,45 @@ fn section_from_dir(name: &str) -> Option<String> {
     }
 }
 
+/// Build a `Doc` for `path` found under `root` (None if it is not a doc file).
+pub fn make_doc(root: &Path, path: &Path) -> Option<Doc> {
+    let (stem0, mut section, format, gz) = classify(path)?;
+    let rel_path = path.strip_prefix(root).unwrap_or(path);
+    let mut ancestors: Vec<String> = Vec::new();
+    let mut comps: Vec<String> = Vec::new();
+    if let Some(parent) = rel_path.parent() {
+        for c in parent.components() {
+            let n = c.as_os_str().to_string_lossy().to_string();
+            let sec = section_from_dir(&n);
+            if section.is_none() {
+                section = sec.clone();
+            }
+            ancestors.push(n.to_ascii_lowercase());
+            if sec.is_none() {
+                comps.push(n);
+            }
+        }
+    }
+    let low = stem0.to_ascii_lowercase();
+    let mut label_parts = comps.clone();
+    if !((low == "readme" || low == "index") && !comps.is_empty()) {
+        label_parts.push(stem0);
+    }
+    let mut rel_parts: Vec<String> = comps.iter().map(|c| c.to_ascii_lowercase()).collect();
+    rel_parts.push(low.clone());
+    Some(Doc {
+        path: path.to_path_buf(),
+        root: root.to_path_buf(),
+        stem: low,
+        section,
+        format,
+        gz,
+        ancestors,
+        label: label_parts.join("/"),
+        rel: rel_parts.join("/"),
+    })
+}
+
 pub fn scan(roots: &[PathBuf]) -> Vec<Doc> {
     let mut docs = Vec::new();
     for root in roots {
@@ -168,10 +213,6 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Doc> {
             if !entry.file_type().is_file() {
                 continue;
             }
-            let path = entry.path();
-            let Some((stem, mut section, format, gz)) = classify(path) else {
-                continue;
-            };
             if entry
                 .metadata()
                 .map(|m| m.len() > 32 * 1024 * 1024)
@@ -179,26 +220,9 @@ pub fn scan(roots: &[PathBuf]) -> Vec<Doc> {
             {
                 continue;
             }
-            let rel = path.strip_prefix(root).unwrap_or(path);
-            let mut ancestors: Vec<String> = Vec::new();
-            if let Some(parent) = rel.parent() {
-                for c in parent.components() {
-                    let n = c.as_os_str().to_string_lossy().to_string();
-                    if section.is_none() {
-                        section = section_from_dir(&n);
-                    }
-                    ancestors.push(n.to_ascii_lowercase());
-                }
+            if let Some(d) = make_doc(root, entry.path()) {
+                docs.push(d);
             }
-            docs.push(Doc {
-                path: path.to_path_buf(),
-                root: root.clone(),
-                stem: stem.to_ascii_lowercase(),
-                section,
-                format,
-                gz,
-                ancestors,
-            });
         }
     }
     docs
@@ -257,16 +281,13 @@ pub fn find<'a>(docs: &'a [Doc], name: &str, section: Option<&str>) -> Vec<&'a D
     hits.into_iter().map(|(_, d)| d).collect()
 }
 
-/// Display name of a doc: its stem, or the folder it lives in when the file is generic (README…).
+/// The tool a doc belongs to: first path segment of its label (`mpd-lyrics/USAGE` -> `mpd-lyrics`).
+pub fn tool_key(d: &Doc) -> String {
+    d.label.split('/').next().unwrap_or(&d.label).to_string()
+}
+
 pub fn display_name(d: &Doc) -> String {
-    if is_generic_name(&d.stem) {
-        if let Some(a) = d.ancestors.last() {
-            if !(a.starts_with("man") && section_from_dir(a).is_some()) {
-                return a.clone();
-            }
-        }
-    }
-    d.stem.clone()
+    tool_key(d)
 }
 
 pub fn decode_text(bytes: &[u8]) -> Result<String, String> {
@@ -369,8 +390,79 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
-/// One-line description for listings/apropos.
-pub fn describe(doc: &Doc) -> String {
+fn md_clean(s: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"!?\[([^\]]*)\]\([^)]*\)").expect("valid regex"));
+    let t = re.replace_all(s, "$1");
+    let t = t.replace(['`', '*'], "").replace("__", "");
+    let t = t.trim().trim_start_matches(['>', '#', ' ']);
+    t.strip_prefix("- ").unwrap_or(t).trim().to_string()
+}
+
+fn describe_markdown(head: &str) -> Option<String> {
+    let mut heading: Option<String> = None;
+    let mut para = String::new();
+    let mut in_fence = false;
+    let mut in_fm = head.starts_with("---\n");
+    for (i, l) in head.lines().enumerate() {
+        let t = l.trim();
+        if in_fm {
+            if i > 0 && t == "---" {
+                in_fm = false;
+            }
+            continue;
+        }
+        if t.starts_with("```") || t.starts_with("~~~") {
+            if !para.is_empty() {
+                break;
+            }
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if t.is_empty() {
+            if para.is_empty() {
+                continue;
+            }
+            break;
+        }
+        if t.starts_with('<')
+            || t.starts_with("![")
+            || t.starts_with("[![")
+            || t.starts_with('|')
+            || t.starts_with("---")
+            || t.starts_with("===")
+        {
+            continue;
+        }
+        if let Some(h) = t.strip_prefix('#') {
+            if heading.is_none() {
+                heading = Some(md_clean(h.trim_start_matches('#')));
+            }
+            if !para.is_empty() {
+                break;
+            }
+            continue;
+        }
+        if !para.is_empty() {
+            para.push(' ');
+        }
+        para.push_str(t);
+    }
+    let p = md_clean(&para);
+    if p.chars().count() >= 25 && !p.ends_with(':') {
+        return Some(p);
+    }
+    match heading.filter(|h| !h.is_empty()) {
+        Some(h) if p.is_empty() || p.ends_with(':') => Some(h),
+        Some(h) => Some(format!("{h} — {p}")),
+        None => Some(p),
+    }
+}
+
+fn describe_uncached(doc: &Doc) -> String {
     let Ok(text) = load(doc) else {
         return String::new();
     };
@@ -380,41 +472,7 @@ pub fn describe(doc: &Doc) -> String {
             Some((_, d)) => d.to_string(),
             None => l,
         }),
-        Format::Markdown => {
-            let mut heading: Option<String> = None;
-            let mut para: Option<String> = None;
-            let mut in_fm = head.starts_with("---\n");
-            for (i, l) in head.lines().enumerate() {
-                let t = l.trim();
-                if in_fm {
-                    if i > 0 && t == "---" {
-                        in_fm = false;
-                    }
-                    continue;
-                }
-                if t.is_empty()
-                    || t.starts_with('<')
-                    || t.starts_with("![")
-                    || t.starts_with("[![")
-                    || t.starts_with("```")
-                {
-                    continue;
-                }
-                if let Some(h) = t.strip_prefix('#') {
-                    if heading.is_none() {
-                        heading = Some(h.trim_start_matches('#').trim().to_string());
-                    }
-                    continue;
-                }
-                para = Some(
-                    t.trim_matches(|c| c == '*' || c == '_' || c == '`' || c == '>')
-                        .trim()
-                        .to_string(),
-                );
-                break;
-            }
-            para.or(heading)
-        }
+        Format::Markdown => describe_markdown(&head),
         Format::Html => crate::render::html::title_of(&head),
         Format::Help | Format::Text => head
             .lines()
@@ -423,6 +481,16 @@ pub fn describe(doc: &Doc) -> String {
             .map(|s| s.to_string()),
     };
     clip(&d.unwrap_or_default(), 72)
+}
+
+/// One-line description for listings/apropos (cached on disk by path + mtime + size).
+pub fn describe(doc: &Doc) -> String {
+    if let Some(d) = crate::cache::lookup(&doc.path) {
+        return d;
+    }
+    let d = describe_uncached(doc);
+    crate::cache::put(&doc.path, &d);
+    d
 }
 
 fn lev(a: &str, b: &str) -> usize {
@@ -442,7 +510,10 @@ fn lev(a: &str, b: &str) -> usize {
 
 pub fn suggest(docs: &[Doc], name: &str) -> Vec<String> {
     let n = norm_name(name);
-    let mut names: Vec<String> = docs.iter().map(display_name).collect();
+    let mut names: Vec<String> = docs
+        .iter()
+        .map(|d| tool_key(d).to_ascii_lowercase())
+        .collect();
     names.sort();
     names.dedup();
     let mut scored: Vec<(usize, String)> = names
@@ -492,20 +563,21 @@ pub enum Topic<'a> {
 /// Pick docs among `hits` (all docs matching a tool name) by topic: exact stem, else a unique
 /// prefix, else a unique substring.
 pub fn topic<'a>(hits: &[&'a Doc], t: &str) -> Topic<'a> {
-    let n = norm_name(t);
-    let pick = |f: &dyn Fn(&str) -> bool| -> Vec<&'a Doc> {
-        hits.iter().copied().filter(|d| f(&d.stem)).collect()
+    let n = norm_name(t).replace('\\', "/");
+    let n = n.trim_matches('/').to_string();
+    let pick = |f: &dyn Fn(&Doc) -> bool| -> Vec<&'a Doc> {
+        hits.iter().copied().filter(|d| f(d)).collect()
     };
-    let exact = pick(&|s| s == n);
+    let suffix = format!("/{n}");
+    let exact = pick(&|d| d.stem == n || d.rel == n || d.rel.ends_with(&suffix));
     if !exact.is_empty() {
         return Topic::Found(exact);
     }
-    for f in [
-        &(|s: &str| s.starts_with(&n)) as &dyn Fn(&str) -> bool,
-        &|s: &str| s.contains(&n),
-    ] {
+    let pre = |d: &Doc| d.stem.starts_with(&n) || d.rel.contains(&format!("/{n}"));
+    let sub = |d: &Doc| d.stem.contains(&n) || d.rel.contains(&n);
+    for f in [&pre as &dyn Fn(&Doc) -> bool, &sub] {
         let m = pick(f);
-        let mut stems: Vec<&str> = m.iter().map(|d| d.stem.as_str()).collect();
+        let mut stems: Vec<&str> = m.iter().map(|d| d.rel.as_str()).collect();
         stems.sort();
         stems.dedup();
         match stems.len() {
@@ -517,16 +589,68 @@ pub fn topic<'a>(hits: &[&'a Doc], t: &str) -> Topic<'a> {
     Topic::NotFound
 }
 
-/// Distinct topic names (original case) of `hits`, in rank order.
+/// Distinct topic names (label below the tool folder; the README is `README`), in rank order.
 pub fn topic_names(hits: &[&Doc]) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     for d in hits {
-        let l = topic_label(d);
+        let key = tool_key(d);
+        let l = match d.label.strip_prefix(&format!("{key}/")) {
+            Some(rest) => rest.to_string(),
+            None if is_generic_name(&d.stem) => "README".to_string(),
+            None => topic_label(d),
+        };
         if !v.iter().any(|x| x.eq_ignore_ascii_case(&l)) {
             v.push(l);
         }
     }
     v
+}
+
+pub struct ToolInfo<'a> {
+    pub key: String,
+    pub count: usize,
+    pub best: &'a Doc,
+}
+
+fn best_rank(d: &Doc) -> (u8, u8, String) {
+    (
+        d.format.rank(),
+        u8::from(!is_generic_name(&d.stem)),
+        d.path.to_string_lossy().to_string(),
+    )
+}
+
+/// One entry per tool (first label segment), with doc count and the best doc, sorted by name.
+pub fn tools(docs: &[Doc]) -> Vec<ToolInfo<'_>> {
+    let mut map: std::collections::BTreeMap<String, ToolInfo<'_>> =
+        std::collections::BTreeMap::new();
+    for d in docs {
+        let key = tool_key(d);
+        let e = map.entry(key.to_ascii_lowercase()).or_insert(ToolInfo {
+            key: key.clone(),
+            count: 0,
+            best: d,
+        });
+        e.count += 1;
+        if best_rank(d) < best_rank(e.best) {
+            e.best = d;
+            e.key = key;
+        }
+    }
+    map.into_values().collect()
+}
+
+/// Tool names that start with `prefix` (case-insensitive), for unique-prefix lookup.
+pub fn prefix_tools(docs: &[Doc], prefix: &str) -> Vec<String> {
+    let p = norm_name(prefix);
+    if p.chars().count() < 2 {
+        return Vec::new();
+    }
+    tools(docs)
+        .into_iter()
+        .map(|t| t.key)
+        .filter(|k| k.to_ascii_lowercase().starts_with(&p))
+        .collect()
 }
 
 #[cfg(test)]
@@ -535,6 +659,10 @@ mod tests {
 
     fn c(n: &str) -> Option<(String, Option<String>, Format, bool)> {
         classify(Path::new(n))
+    }
+
+    fn mk(p: &str) -> Doc {
+        make_doc(Path::new("/r"), &PathBuf::from(format!("/r/{p}"))).unwrap()
     }
 
     #[test]
@@ -567,27 +695,19 @@ mod tests {
     }
 
     #[test]
+    fn labels_are_unique_and_keep_generic_names() {
+        assert_eq!(mk("mpd-lyrics/README.md").label, "mpd-lyrics");
+        assert_eq!(mk("mpd-lyrics/USAGE.md").label, "mpd-lyrics/USAGE");
+        assert_eq!(mk("mpd-lyrics/docs/README.md").label, "mpd-lyrics/docs");
+        assert_eq!(mk("mpd-lyrics/docs/API.md").label, "mpd-lyrics/docs/API");
+        assert_eq!(mk("man1/git.1").label, "git");
+        assert_eq!(mk("foo.md").label, "foo");
+        assert_eq!(tool_key(&mk("mpd-lyrics/docs/API.md")), "mpd-lyrics");
+        assert_eq!(mk("mpd-lyrics/docs/API.md").rel, "mpd-lyrics/docs/api");
+    }
+
+    #[test]
     fn matching_and_rank() {
-        let mk = |p: &str| {
-            let path = PathBuf::from(format!("/r/{p}"));
-            let (stem, section, format, gz) = classify(&path).unwrap();
-            let rel = path.strip_prefix("/r").unwrap().to_path_buf();
-            let ancestors = rel
-                .parent()
-                .unwrap()
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
-                .collect();
-            Doc {
-                path,
-                root: PathBuf::from("/r"),
-                stem: stem.to_ascii_lowercase(),
-                section,
-                format,
-                gz,
-                ancestors,
-            }
-        };
         let docs = vec![
             mk("mytool/README.md"),
             mk("mytool/notes.txt"),
@@ -612,23 +732,26 @@ mod tests {
         assert!(find(&docs, "mytool.exe", None).len() == 4);
         assert_eq!(find(&docs, "mytool", Some("1")).len(), 1);
         assert!(find(&docs, "nothing", None).is_empty());
-        assert_eq!(display_name(&docs[0]), "mytool");
     }
 
     #[test]
-    fn suggestions() {
-        let mk = |s: &str| Doc {
-            path: PathBuf::from(format!("/r/{s}.md")),
-            root: PathBuf::from("/r"),
-            stem: s.into(),
-            section: None,
-            format: Format::Markdown,
-            gz: false,
-            ancestors: vec![],
-        };
-        let docs = vec![mk("pipinfo"), mk("battmon"), mk("zzzz")];
+    fn suggestions_and_prefixes() {
+        let docs = vec![
+            mk("pipinfo.md"),
+            mk("battmon.md"),
+            mk("zzzz.md"),
+            mk("mpd-lyrics/README.md"),
+            mk("mpd-lyrics/USAGE.md"),
+        ];
         assert_eq!(suggest(&docs, "pipinf"), vec!["pipinfo"]);
         assert_eq!(suggest(&docs, "batmon"), vec!["battmon"]);
+        assert_eq!(prefix_tools(&docs, "mpd"), vec!["mpd-lyrics"]);
+        assert!(prefix_tools(&docs, "m").is_empty());
+        let t = tools(&docs);
+        assert_eq!(t.len(), 4);
+        let m = t.iter().find(|x| x.key == "mpd-lyrics").unwrap();
+        assert_eq!(m.count, 2);
+        assert_eq!(m.best.stem, "readme");
     }
 
     #[test]
@@ -645,31 +768,12 @@ mod tests {
 
     #[test]
     fn topics() {
-        let mk = |p: &str| {
-            let path = PathBuf::from(format!("/r/{p}"));
-            let (stem, section, format, gz) = classify(&path).unwrap();
-            let rel = path.strip_prefix("/r").unwrap().to_path_buf();
-            let ancestors = rel
-                .parent()
-                .unwrap()
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
-                .collect();
-            Doc {
-                path,
-                root: PathBuf::from("/r"),
-                stem: stem.to_ascii_lowercase(),
-                section,
-                format,
-                gz,
-                ancestors,
-            }
-        };
         let docs = [
             mk("hub/README.md"),
             mk("hub/api.md"),
             mk("hub/architecture.md"),
             mk("hub/gntp-protocol.md"),
+            mk("hub/docs/README.md"),
         ];
         let hits: Vec<&Doc> = docs.iter().collect();
         assert!(
@@ -681,9 +785,25 @@ mod tests {
         );
         assert!(matches!(topic(&hits, "a"), Topic::Ambiguous(_)));
         assert!(matches!(topic(&hits, "zzz"), Topic::NotFound));
+        assert!(
+            matches!(topic(&hits, "docs/readme"), Topic::Found(v) if v.len() == 1 && v[0].rel == "hub/docs/readme")
+        );
         assert_eq!(
             topic_names(&hits),
-            vec!["README", "api", "architecture", "gntp-protocol"]
+            vec!["README", "api", "architecture", "gntp-protocol", "docs"]
         );
+    }
+
+    #[test]
+    fn markdown_descriptions() {
+        let d = describe_markdown("# T\n\nStart with:\n\n```\ncode\n```\n").unwrap();
+        assert_eq!(d, "T");
+        let d = describe_markdown(
+            "# Integrations\n\n`-pipe` turns mpd-lyrics into a headless source of lines.\n",
+        )
+        .unwrap();
+        assert_eq!(d, "-pipe turns mpd-lyrics into a headless source of lines.");
+        let d = describe_markdown("[![ci](x)](y)\n\n# Tool\n\nSynchronised lyrics for [MPD](https://x.org) in your terminal.\n").unwrap();
+        assert_eq!(d, "Synchronised lyrics for MPD in your terminal.");
     }
 }

@@ -9,6 +9,7 @@ pub struct Opts {
     pub title: String,
     pub pattern: Option<String>,
     pub external: Option<String>,
+    pub keep: bool,
 }
 
 pub fn show(
@@ -23,14 +24,18 @@ pub fn show(
         if lines.len() < rows {
             return print_all(&to_ansi(&lines, mode));
         }
-        if let Some(cmd) = opts
+        match opts
             .external
             .as_deref()
             .map(str::trim)
             .filter(|c| !c.is_empty())
         {
-            if run_external(cmd, &to_ansi(&lines, mode)).is_ok() {
-                return Ok(());
+            Some("none") => return print_all(&to_ansi(&lines, mode)),
+            Some("builtin") | None => {}
+            Some(cmd) => {
+                if run_external(cmd, &to_ansi(&lines, mode)).is_ok() {
+                    return Ok(());
+                }
             }
         }
     }
@@ -39,6 +44,7 @@ pub fn show(
         pattern: opts.pattern.clone(),
     };
     match viewer::run(render, mode, &vopts) {
+        Ok(()) if opts.keep => print_all(&to_ansi(&render(cols), mode)),
         Ok(()) => Ok(()),
         Err(_) => print_all(&to_ansi(&lines, mode)),
     }

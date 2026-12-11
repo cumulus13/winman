@@ -8,6 +8,8 @@ src/
   manage.rs      --init / --add / --import
   helpcap.rs     PATH lookup and `tool --help` capture (timeout, threads for pipes)
   pager.rs       decides: print, external pager, or the built-in viewer
+  picker.rs      interactive fuzzy picker (filter, select, open)
+  cache.rs       on-disk description cache (path + mtime + size -> one-liner)
   viewer.rs      full-screen pager: scrolling, regex search, highlight, help, resize (crossterm, alt screen)
   render/
     mod.rs       Style/Span/Line, ANSI output (truecolor / 256), strip_ansi

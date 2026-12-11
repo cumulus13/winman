@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.6
+
+* Built for large collections: every file has a unique label (`tool/USAGE`, `tool/docs/API`); README/index collapse to their
+  folder, other "generic" names (USAGE, HELP, …) no longer collapse into the tool name.
+* `man -l` is one line per tool with doc count; `-l -a` lists every file; `-l NAME` lists a tool's files.
+* Interactive fuzzy picker (`man`, `man -i`); unique tool-name prefixes (`man mpd`); nested topics (`man tool docs/api`).
+* On-disk description cache; descriptions skip "Start with:"-style intros and Markdown noise.
+* Shell completion (`--names`, `--completions bash|zsh|fish`), `--doctor`, `--keep`, `MAN_PAGER=none|builtin`.
+* Fixed: infinite recursion when a section filter and a prefix lookup were combined.
+
 ## 0.1.3
 
 * Open one file of a tool: `man TOOL TOPIC`, `man TOOL/TOPIC`, unique-prefix topics; the main doc lists the other topics.

@@ -66,6 +66,26 @@ man -w gntp-hub api       # print the path
 Unknown topic → the error lists the topics that exist. `man ls cat` (two different tools) still works: a second word that
 is not a topic of the first tool is looked up as its own tool.
 
+## Hundreds or thousands of docs
+
+Every file gets a unique **label** (path below the docs folder, no extension; a `README`/`index` stands for its folder):
+`mpd-lyrics`, `mpd-lyrics/USAGE`, `mpd-lyrics/docs/API`. The label is what `-l`, `-k` and the picker show, and
+`man TOOL TOPIC` / `man TOOL/TOPIC` open it (a unique prefix is enough, `docs/api` works for nested files).
+
+| Want | Command |
+|---|---|
+| browse and filter interactively | `man` (bare, in a terminal) or `man -i [words]` — type to filter, ↑↓, Enter opens. Words are ANDed over label + description (`mpd usage`); fuzzy subsequence as fallback |
+| one line per tool (name, number of docs, description) | `man -l` |
+| every file | `man -l -a` |
+| the files of one tool | `man -l mpd-lyrics` |
+| a tool by unique prefix | `man mpd` → `(mpd → mpd-lyrics)`; ambiguous prefixes list the candidates |
+| inside the text of all docs | `man -K "regex"` (3 hits per doc with line numbers), then `man TOOL TOPIC -s "regex"` |
+| tab completion for tools and topics | `source <(man --completions bash)` · zsh: `man --completions zsh > ~/.zfunc/_man` · fish: `man --completions fish > ~/.config/fish/completions/man.fish` |
+
+One-line descriptions are cached (path + mtime + size) in `<user cache dir>/winman/desc.tsv` (`WINMAN_CACHE` overrides),
+so listing stays instant. Measured on 5,000 Markdown files in 500 tool folders (release build, Linux):
+`man -l` 0.03 s, `man -l -a` 0.10 s, `man tool topic` 0.05 s, `man -K word` (renders every doc) 0.75 s.
+
 ## Where do docs live? Is a folder structure required?
 
 **No structure is required.** winman scans the docs folder recursively and matches your argument against:
@@ -107,7 +127,12 @@ man [OPTIONS] [SECTION] NAME...
   -k, --apropos KEYWORD    search names, folders and one-line descriptions
   -K, --grep REGEX         search the text of every doc (first 3 hits per doc, with line numbers)
   -s, --search REGEX       open the pager at the first match (highlighted)
-  -l, --list [NAME]        list everything in the docs folders, or the docs of NAME
+  -l, --list [NAME]        one line per tool; with -a every file; with NAME the files of NAME
+  -i, --pick [WORDS]       interactive picker (default for a bare `man` in a terminal)
+      --names [TOOL]       tool names (or topics of TOOL), one per line — used by completion
+      --completions SHELL  bash | zsh | fish
+      --doctor             print diagnostics (terminal, colours, pager, folders) for bug reports
+      --keep               leave the document on screen after quitting the pager (like `less -X`)
 
       --add PATH...        copy files/folders into the docs folder (use --name TOOL to file them under TOOL/)
       --import TOOL...     run `TOOL --help` and save it as TOOL.help
@@ -122,11 +147,15 @@ man [OPTIONS] [SECTION] NAME...
   -P, --pager CMD          external pager, e.g. "less -R"          --no-pager
 ```
 
-Environment: `WINMAN_HOME`, `WINMAN_PATH`, `WINMAN_THEME`, `MAN_PAGER`/`PAGER`, `MANWIDTH`, `NO_COLOR`,
+Environment: `WINMAN_CACHE`, `WINMAN_KEEP`, `WINMAN_HOME`, `WINMAN_PATH`, `WINMAN_THEME`, `MAN_PAGER`/`PAGER`, `MANWIDTH`, `NO_COLOR`,
 `WINMAN_COLORS` (`truecolor` | `256` | `none`).
 
 Output that fits the screen, or goes to a pipe/file, is not paged. Otherwise `MAN_PAGER`/`PAGER` is used if set
-(e.g. `less` from Git for Windows), else the built-in full-screen pager below. Passing `-s REGEX` always uses the built-in pager.
+(e.g. `less` from Git for Windows), else the built-in full-screen pager below. `MAN_PAGER=builtin` forces the built-in one
+even when `PAGER` is set, `MAN_PAGER=none` (or `--no-pager`) prints everything. `-s REGEX` always uses the built-in pager.
+
+If the screen stays blank or the document "vanishes" after quitting (the pager uses the terminal's alternate screen,
+like `less`/`vim`): run `man --doctor`, try `man TOOL TOPIC --no-pager`, or use `--keep` / `MAN_PAGER=none`.
 
 ### The built-in pager (less / vim keys)
 
@@ -163,6 +192,13 @@ These are dark themes; on a light terminal use `--color never`.
 
 See [docs/FORMATS.md](docs/FORMATS.md). In short: groff man macros and common mdoc are rendered; tables
 (`tbl`), `eqn`/`pic` and exotic troff requests are not. Markdown: CommonMark + tables, strikethrough, task lists, front matter skipped; inline HTML is stripped to text.
+
+## Troubleshooting
+
+* Nothing is printed: `man --doctor` shows the terminal/pager/folder state; `man NAME --no-pager` bypasses the pager.
+* A file is missing from `man -l NAME`: only `.md .html .txt .rst .adoc .org .pod .help .1-.9 .man .roff` (+ `.gz`) and
+  extension-less files are indexed; hidden files/folders, `.git`, `node_modules`, `target` are skipped; depth limit 8.
+* Wrong colours on a light terminal: the themes are dark; use `--color never`.
 
 ## Development
 
