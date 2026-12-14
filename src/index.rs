@@ -36,7 +36,7 @@ impl Format {
             _ => None,
         }
     }
-    fn rank(self) -> u8 {
+    pub fn rank(self) -> u8 {
         match self {
             Format::Man => 0,
             Format::Markdown => 1,

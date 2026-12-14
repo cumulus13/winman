@@ -16,6 +16,7 @@ man -K "dedup\w+"   # search inside the text of every doc
 man cargo           # no docs? falls back to `cargo --help`, coloured
 ```
 
+* Also a local website with search, dark/light theme and Mermaid diagrams: `man --web`.
 * Single static binary, written in Rust. Windows (x64/ARM64), Linux, macOS.
 * Formats: man pages (`man(7)` and most of `mdoc(7)`, `.gz` ok), Markdown, HTML, plain text, `--help` captures.
 * Real syntax highlighting inside Markdown code blocks (Rust, Go, Python, Bash, TOML, JSON, YAML, batch, C/C++, …).
@@ -47,6 +48,38 @@ man --add mytool.1                             :: man pages carry their own name
 man --import cargo rustc                       :: save `cargo --help` etc. as docs
 man mytool
 ```
+
+## Web version: `man --web`
+
+```bat
+man --web                       :: serve all docs at http://127.0.0.1:7878 and open the browser
+man --web mpd-lyrics usage      :: open straight at that doc (unknown words open the search page)
+man --web --port 9000 --no-open :: pick the port / do not launch a browser
+```
+
+A local documentation site built from the same folders as the CLI, nothing to install or build:
+
+* **Pretty, organised reading:** per-tool sidebar, "On this page" table of contents with scroll-spy, breadcrumbs,
+  previous/next, reading time, last-updated date, heading anchors, *Source* and *Copy path* buttons, mobile layout, print styles.
+* **Search:** instant suggestions while typing (`/` or `Ctrl+K` focuses the box), a full-text results page with highlighted
+  snippets (all words must match; names rank above descriptions above body text), and the matches highlighted inside the opened doc.
+  The home page filters hundreds of tools as you type.
+* **Dark / light theme:** follows the system by default; the ☀/☾/◐ button cycles light → dark → auto and is remembered.
+  Code blocks, man pages and diagrams follow the theme (the dark palette is `fruity`).
+* **Mermaid diagrams:** ```` ```mermaid ```` blocks in Markdown become real diagrams (flowchart, sequence, class, state, ER, Gantt, …),
+  re-rendered when you switch theme, click to enlarge. Mermaid 11 is embedded in the binary, so it works offline.
+* **Markdown:** CommonMark + tables, task lists, footnotes, strikethrough, GitHub alerts (`> [!NOTE]`), server-side syntax highlighting
+  (100+ languages), copy buttons. Relative links between docs (`[Usage](USAGE.md)`, `docs/api.md#x`) and images
+  (`![logo](assets/logo.svg)`) are resolved to the right page/file, even when docs were copied flat with `--add`.
+* **Everything else:** man pages (roff/mdoc), HTML docs (sanitised), text and `--help` captures are rendered too, with a section TOC.
+* **Live:** new/changed files appear within ~2 seconds, no restart.
+
+Security: binds to `127.0.0.1` only (`--host 0.0.0.0` exposes your docs to the network and prints a warning); requests whose
+`Host` is not loopback are rejected (DNS-rebinding protection); raw HTML inside Markdown/HTML docs goes through an allow-list sanitiser
+(no scripts, iframes, event handlers or `javascript:` URLs); a strict Content-Security-Policy is sent; `/raw/` serves only image/PDF files
+inside the docs folders (symlink/`..` escapes are refused); SVGs are served sandboxed.
+
+Slimmer binary without the web server and Mermaid: `cargo install winman --no-default-features`.
 
 ## Opening one file of a tool
 
@@ -135,6 +168,7 @@ man [OPTIONS] [SECTION] NAME...
       --keep               leave the document on screen after quitting the pager (like `less -X`)
 
       --add PATH...        copy files/folders into the docs folder (use --name TOOL to file them under TOOL/)
+      --web                serve the docs as a website (--port N, --host ADDR, --no-open)
       --import TOOL...     run `TOOL --help` and save it as TOOL.help
       --remove NAME...     delete a tool's docs from the primary folder (dry run; add -y/--yes to delete)
       --init               create the docs folder
@@ -208,7 +242,7 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-Architecture notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+Third-party notices (embedded Mermaid): [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Architecture notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 Changes: [CHANGELOG.md](CHANGELOG.md). A man page for winman itself is in [docs/man.1](docs/man.1): `man docs/man.1`.
 
 ## License

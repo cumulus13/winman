@@ -31,7 +31,7 @@ struct Md<'a> {
     html_gap: bool,
 }
 
-fn strip_front_matter(src: &str) -> &str {
+pub(crate) fn strip_front_matter(src: &str) -> &str {
     let s = src.strip_prefix('\u{feff}').unwrap_or(src);
     if let Some(rest) = s.strip_prefix("---\n") {
         if let Some(i) = rest.find("\n---\n") {

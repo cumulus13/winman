@@ -62,7 +62,7 @@ pub fn decode_entities(s: &str) -> String {
 }
 
 #[derive(Debug)]
-enum Tok {
+pub(crate) enum Tok {
     Text(String),
     Open {
         name: String,
@@ -72,7 +72,7 @@ enum Tok {
     Close(String),
 }
 
-fn lex(src: &str) -> Vec<Tok> {
+pub(crate) fn lex(src: &str) -> Vec<Tok> {
     let mut toks = Vec::new();
     let b = src.as_bytes();
     let mut i = 0;
@@ -185,6 +185,70 @@ fn attr(attrs: &str, name: &str) -> Option<String> {
         from = s + name.len();
     }
     None
+}
+
+/// Escape text for an HTML text node or a double-quoted attribute value.
+#[cfg(feature = "web")]
+pub fn escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&#39;"),
+            _ => o.push(c),
+        }
+    }
+    o
+}
+
+/// All `name="value"` pairs of a tag's attribute string (names lower-cased, values entity-decoded).
+#[cfg(feature = "web")]
+pub(crate) fn parse_attrs(attrs: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let c: Vec<char> = attrs.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        while i < c.len() && (c[i].is_whitespace() || c[i] == '/') {
+            i += 1;
+        }
+        let start = i;
+        while i < c.len() && !c[i].is_whitespace() && c[i] != '=' && c[i] != '/' {
+            i += 1;
+        }
+        if start == i {
+            break;
+        }
+        let name: String = c[start..i].iter().collect::<String>().to_ascii_lowercase();
+        while i < c.len() && c[i].is_whitespace() {
+            i += 1;
+        }
+        let mut val = String::new();
+        if i < c.len() && c[i] == '=' {
+            i += 1;
+            while i < c.len() && c[i].is_whitespace() {
+                i += 1;
+            }
+            if i < c.len() && (c[i] == '"' || c[i] == '\'') {
+                let q = c[i];
+                i += 1;
+                while i < c.len() && c[i] != q {
+                    val.push(c[i]);
+                    i += 1;
+                }
+                i += 1;
+            } else {
+                while i < c.len() && !c[i].is_whitespace() {
+                    val.push(c[i]);
+                    i += 1;
+                }
+            }
+        }
+        out.push((name, decode_entities(&val)));
+    }
+    out
 }
 
 /// Strip tags from a snippet; `<br>` becomes a newline.

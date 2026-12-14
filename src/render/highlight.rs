@@ -6,12 +6,14 @@ use super::{Line, Rgb, Span, Style};
 use std::sync::OnceLock;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::FontStyle;
+#[cfg(feature = "web")]
+use syntect::html::{css_for_theme_with_class_style, ClassStyle, ClassedHTMLGenerator};
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
 
 static SYNTAXES: OnceLock<SyntaxSet> = OnceLock::new();
 
-fn syntaxes() -> &'static SyntaxSet {
+pub(crate) fn syntaxes() -> &'static SyntaxSet {
     SYNTAXES.get_or_init(two_face::syntax::extra_newlines)
 }
 
@@ -100,6 +102,54 @@ pub fn highlight(theme: &Theme, lang: Option<&str>, code: &str) -> Vec<Line> {
             }
         }
         out.push(line);
+    }
+    out
+}
+
+#[cfg(feature = "web")]
+const CLASS: ClassStyle = ClassStyle::SpacedPrefixed { prefix: "s-" };
+
+/// Highlight to HTML using `s-*` classes (styled by [`css_for`]). Unknown languages are escaped plain text.
+#[cfg(feature = "web")]
+pub fn highlight_html(lang: Option<&str>, code: &str) -> String {
+    let ss = syntaxes();
+    let token = lang.map(normalize).unwrap_or_default();
+    let syntax = if token.is_empty() {
+        None
+    } else {
+        ss.find_syntax_by_token(&token)
+    };
+    let Some(syntax) = syntax else {
+        return crate::render::html::escape(code);
+    };
+    let mut g = ClassedHTMLGenerator::new_with_class_style(syntax, ss, CLASS);
+    for line in LinesWithEndings::from(code) {
+        if g.parse_html_for_line_which_includes_newline(line).is_err() {
+            return crate::render::html::escape(code);
+        }
+    }
+    g.finalize()
+}
+
+/// CSS for the `s-*` classes of `theme`, every rule prefixed with `scope` (e.g. `:root[data-theme="dark"]`).
+#[cfg(feature = "web")]
+pub fn css_for(theme: &syntect::highlighting::Theme, scope: &str) -> String {
+    let raw = css_for_theme_with_class_style(theme, CLASS).unwrap_or_default();
+    let mut out = String::new();
+    for rule in raw.split('}') {
+        let Some((sel, body)) = rule.split_once('{') else {
+            continue;
+        };
+        let sel = sel.trim();
+        if sel.is_empty() || sel == ".code" {
+            continue; // block background/foreground come from the page CSS variables
+        }
+        let body: String = body
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("background-color"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push_str(&format!("{scope} {sel} {{ {} }}\n", body.trim()));
     }
     out
 }

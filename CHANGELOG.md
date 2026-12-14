@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.7
+
+* `man --web`: local documentation website (axum + tokio): per-tool navigation, TOC with scroll-spy, live search suggestions and a
+  full-text results page, dark/light theme, server-side syntax highlighting, GitHub alerts, tables, task lists, footnotes.
+* Mermaid diagrams in Markdown (Mermaid 11 embedded, offline, theme-aware, click to enlarge).
+* Man pages, HTML, text and `--help` docs in the web UI (HTML is sanitised); links/images between docs are resolved; new files are picked up live.
+* Hardening: loopback-only by default, Host-header check, strict CSP, allow-list HTML sanitiser, path-traversal-safe `/raw/`.
+* New cargo feature `web` (default). `--no-default-features` builds the CLI without the server and Mermaid.
+
 ## 0.1.6
 
 * Built for large collections: every file has a unique label (`tool/USAGE`, `tool/docs/API`); README/index collapse to their

@@ -21,7 +21,11 @@ src/
     html.rs      tiny lexer + renderer
     roff.rs      man(7) + mdoc subset interpreter
     plain.rs     text and --help renderers
+  web/           `man --web` (feature `web`): mod.rs (axum routes, snapshot, pages), md.rs (Markdown → HTML),
+                 sanitize.rs (HTML allow-list), lines.rs (terminal Lines → HTML), search.rs (in-memory full-text index),
+                 assets/ (app.css, app.js, theme.js, embedded mermaid.min.js.gz)
 tests/cli.rs     end-to-end tests with the real binary
+tests/web.rs     end-to-end tests of the web server (real process, raw HTTP)
 ```
 
 ## Flow
@@ -47,6 +51,13 @@ treated as a separate name.
 `main.rs` builds `Item`s (documents, notes, listings) and hands the pager a `render(cols) -> Vec<Line>` closure, so the viewer can
 re-wrap on resize. Search runs on the plain text of rendered lines; highlighting splits spans at match boundaries
 (`viewer::highlight_line`) and `View::screen()` is a pure function, which is how the viewer is unit-tested without a terminal.
+
+## Web UI
+
+A `Snapshot` (docs, unique slugs, tools, link-resolution maps, lazily built search index) is rebuilt when the (path, mtime, size) stamp of any
+doc changes (checked at most every 2 s). Pages are server-rendered; Markdown goes through `pulldown-cmark` events (code blocks → syntect HTML or
+`<pre class="mermaid">`, headings → ids + TOC, links/images → resolved URLs, raw HTML → `Sanitizer`). Light/dark are CSS variables on
+`:root[data-theme]`; syntax colours are generated from the same syntect themes (`fruity` for dark, `InspiredGitHub` for light).
 
 ## Adding a theme
 

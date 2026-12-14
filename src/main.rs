@@ -9,6 +9,8 @@ mod pager;
 mod picker;
 mod render;
 mod viewer;
+#[cfg(feature = "web")]
+mod web;
 
 use clap::{CommandFactory, Parser, ValueEnum};
 use clap_color_help::default_styles;
@@ -92,6 +94,22 @@ struct Cli {
     /// Print a completion script: bash, zsh or fish
     #[arg(long, value_name = "SHELL")]
     completions: Option<String>,
+
+    /// Serve the docs as a local website (search, dark/light theme, mermaid diagrams, TOC)
+    #[arg(long)]
+    web: bool,
+
+    /// Port for --web (the next free port is used if busy)
+    #[arg(long, value_name = "PORT", default_value_t = 7878)]
+    port: u16,
+
+    /// Address for --web (default: loopback only)
+    #[arg(long, value_name = "ADDR", default_value = "127.0.0.1")]
+    host: String,
+
+    /// Do not open a browser for --web
+    #[arg(long)]
+    no_open: bool,
 
     /// Print diagnostics (terminal, colours, pager, folders) for bug reports
     #[arg(long)]
@@ -694,6 +712,26 @@ fn run() -> Result<i32, String> {
         ));
     }
 
+    if cli.web {
+        #[cfg(feature = "web")]
+        {
+            return web::serve(web::Options {
+                host: cli.host.clone(),
+                port: cli.port,
+                open: !cli.no_open,
+                roots: roots.clone(),
+                target: cli.args.clone(),
+            })
+            .map(|()| 0);
+        }
+        #[cfg(not(feature = "web"))]
+        {
+            return Err(
+                "this build has no web support (rebuild with the default `web` feature)"
+                    .to_string(),
+            );
+        }
+    }
     if cli.doctor {
         doctor(&roots, &primary);
         return Ok(0);

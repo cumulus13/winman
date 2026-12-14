@@ -69,6 +69,19 @@ With \fB\-\-add\fR, file the documents under \fITOOL\fR/.
 .BI \-\-import " TOOL" ...
 Run \fITOOL\fR \fB\-\-help\fR and save the output as \fITOOL\fR.help.
 .TP
+.BR \-\-web
+Serve the documents as a local website: search, table of contents, dark and light theme, Mermaid diagrams.
+Listens on 127.0.0.1 only unless \fB\-\-host\fR says otherwise. With \fINAME\fR [\fITOPIC\fR] the browser opens at that document.
+.TP
+.BI \-\-port " PORT"
+Port for \fB\-\-web\fR (default 7878; the next free port is used when busy).
+.TP
+.BI \-\-host " ADDR"
+Address for \fB\-\-web\fR (default 127.0.0.1).
+.TP
+.B \-\-no\-open
+Do not start a browser for \fB\-\-web\fR.
+.TP
 .B \-\-init
 Create the primary folder and print its path.
 .TP
