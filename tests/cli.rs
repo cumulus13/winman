@@ -522,7 +522,8 @@ fn doctor_and_pager_none() {
     mpd(&e);
     let s = out(&e.run(&["--doctor"]));
     assert!(
-        s.contains("winman 0.3.0") && s.contains("5 files, 1 tools"),
+        s.contains(&format!("winman {}", env!("CARGO_PKG_VERSION")))
+            && s.contains("5 files, 1 tools"),
         "{s}"
     );
     let o = e
@@ -532,4 +533,11 @@ fn doctor_and_pager_none() {
         .output()
         .unwrap();
     assert!(out(&o).contains("fade.lines"));
+}
+
+#[test]
+fn help_shows_the_author() {
+    let e = Env::new("author");
+    let s = out(&e.run(&["--help"]));
+    assert!(s.contains("Hadi Cahyadi <cumulus13@gmail.com>"), "{s}");
 }

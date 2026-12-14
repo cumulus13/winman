@@ -1,8 +1,8 @@
 [package]
 name = "winman"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2021"
-authors = ["Hadi Cahyadi"]
+authors = ["Hadi Cahyadi <cumulus13@gmail.com>"]
 exclude = [".github/", "tests/"]
 homepage = "https://github.com/cumulus13/winman"
 description = "man for Windows (and everywhere): find and view man pages, Markdown, HTML and text docs from one central folder, with fruity colors"

@@ -333,10 +333,23 @@ fn render_page(p: &Page) -> String {
         ""
     };
     format!(
-        "<!doctype html>\n<html lang=\"en\" data-theme=\"light\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title} · man</title>\n<script src=\"/assets/theme.js\"></script>\n<link rel=\"stylesheet\" href=\"/assets/app.css\">\n<link rel=\"stylesheet\" href=\"/assets/syntax.css\">\n<link rel=\"icon\" href=\"/assets/favicon.svg\" type=\"image/svg+xml\">\n</head>\n<body>\n<header class=\"topbar\">\n<button id=\"menu\" class=\"iconbtn\" type=\"button\" aria-label=\"Toggle navigation\">☰</button>\n<a class=\"brand\" href=\"/\"><b>man</b><span> web</span></a>\n<form class=\"search\" action=\"/search\" method=\"get\" role=\"search\"><input id=\"q\" name=\"q\" type=\"search\" placeholder=\"Search all docs…\" autocomplete=\"off\" value=\"{q}\" aria-label=\"Search\"><kbd>/</kbd><div id=\"suggest\" class=\"suggest\" hidden></div></form>\n<button id=\"theme\" class=\"iconbtn\" type=\"button\" aria-label=\"Change theme\">◐</button>\n</header>\n<div class=\"{layout}\">\n{side}\n<main class=\"content\">\n{body}\n</main>\n{toc}\n</div>\n{mermaid}<script src=\"/assets/app.js\" defer></script>\n</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"en\" data-theme=\"light\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"author\" content=\"{author}\">\n<title>{title} · man</title>\n<script src=\"/assets/theme.js\"></script>\n<link rel=\"stylesheet\" href=\"/assets/app.css\">\n<link rel=\"stylesheet\" href=\"/assets/syntax.css\">\n<link rel=\"icon\" href=\"/assets/favicon.svg\" type=\"image/svg+xml\">\n</head>\n<body>\n<header class=\"topbar\">\n<button id=\"menu\" class=\"iconbtn\" type=\"button\" aria-label=\"Toggle navigation\">☰</button>\n<a class=\"brand\" href=\"/\"><b>man</b><span> web</span></a>\n<form class=\"search\" action=\"/search\" method=\"get\" role=\"search\"><input id=\"q\" name=\"q\" type=\"search\" placeholder=\"Search all docs…\" autocomplete=\"off\" value=\"{q}\" aria-label=\"Search\"><kbd>/</kbd><div id=\"suggest\" class=\"suggest\" hidden></div></form>\n<button id=\"theme\" class=\"iconbtn\" type=\"button\" aria-label=\"Change theme\">◐</button>\n</header>\n<div class=\"{layout}\">\n{side}\n<main class=\"content\">\n{body}\n</main>\n{toc}\n</div>\n{footer}\n{mermaid}<script src=\"/assets/app.js\" defer></script>\n</body>\n</html>\n",
         title = escape(&p.title),
+        footer = footer_html(),
+        author = escape(crate::about::AUTHOR),
         q = escape(&p.q),
         body = p.body,
+    )
+}
+
+fn footer_html() -> String {
+    use crate::about::{AUTHOR, EMAIL, REPO};
+    format!(
+        "<footer class=\"sitefoot\"><span><b>man</b> web · winman {ver}</span><span class=\"dot\">·</span><span>Made by <a href=\"mailto:{email}\">{author}</a></span><span class=\"dot\">·</span><a href=\"mailto:{email}\">{email}</a><span class=\"dot\">·</span><a href=\"{repo}\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub</a></footer>",
+        ver = env!("CARGO_PKG_VERSION"),
+        email = escape(EMAIL),
+        author = escape(AUTHOR),
+        repo = escape(REPO)
     )
 }
 

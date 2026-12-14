@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.8
+
+* Credits: author name and e-mail in the `man --web` footer (every page, `<meta name="author">`), `--help`, README, man page, license and crate metadata.
+
 ## 0.1.7
 
 * `man --web`: local documentation website (axum + tokio): per-tool navigation, TOC with scroll-spy, live search suggestions and a

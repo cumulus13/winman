@@ -35,6 +35,10 @@ jobs:
       - name: test
         run: cargo test --all-targets
 
+      - name: clippy without the web feature
+        if: runner.os == 'Linux'
+        run: cargo clippy --no-default-features --all-targets -- -D warnings
+
       - name: build release
         run: cargo build --release
 
@@ -51,3 +55,21 @@ jobs:
           "$BIN" --no-pager docs/man.1 | grep -q "EXIT STATUS"
           "$BIN" -l | grep -q hello
           "$BIN" -w hello | grep -q "hello.md"
+
+      - name: smoke test (web server)
+        run: |
+          set -euo pipefail
+          export WINMAN_HOME="${RUNNER_TEMP}/winman-docs-web" NO_COLOR=1
+          mkdir -p "$WINMAN_HOME"
+          printf '# Web Hello\n\nweb body text\n\n```mermaid\ngraph TD; A-->B;\n```\n' > "$WINMAN_HOME/webhello.md"
+          ./target/release/man --web --no-open --port 17878 > web.log 2>&1 &
+          WEB_PID=$!
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:17878/healthz > /dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          [ "$ok" = 1 ] || { cat web.log; exit 1; }
+          curl -sf http://127.0.0.1:17878/d/webhello | grep -q 'class="mermaid"'
+          curl -sf "http://127.0.0.1:17878/api/search?q=web+body" | grep -q webhello
+          kill "$WEB_PID" || true

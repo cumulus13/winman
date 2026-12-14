@@ -1,5 +1,6 @@
 //! man — a `man` for Windows (and everywhere else).
 
+mod about;
 mod cache;
 mod config;
 mod helpcap;
@@ -51,7 +52,10 @@ ENVIRONMENT
   WINMAN_PATH    extra docs folders to search (';' on Windows, ':' elsewhere)
   WINMAN_THEME   default theme (see --themes)         MAN_PAGER / PAGER   external pager
   MANWIDTH       output width                         NO_COLOR            disable colour
-  WINMAN_COLORS  truecolor | 256 | none";
+  WINMAN_COLORS  truecolor | 256 | none
+
+AUTHOR
+  Hadi Cahyadi <cumulus13@gmail.com>  ·  https://github.com/cumulus13/winman";
 
 #[derive(Parser, Debug)]
 #[command(
