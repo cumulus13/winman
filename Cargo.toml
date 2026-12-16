@@ -28,7 +28,7 @@ regex = "1"
 dirs = "5"
 flate2 = "1"
 unicode-width = "0.1"
-crossterm = "0.27"
+crossterm = "0.29"
 enable-ansi-support = "0.2"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "signal", "time"], optional = true }
