@@ -25,18 +25,46 @@
   var menu = $('#menu');
   if (menu) menu.addEventListener('click', function () { document.body.classList.toggle('nav-open'); });
 
-  /* ---------- search box with live suggestions ---------- */
+  /* ---------- search box: live suggestions, tool scope ("mpdpop:words") and "this tool only" toggle ---------- */
   var q = $('#q'), box = $('#suggest'), timer = null, sel = -1, seq = 0;
-  function closeSuggest() { if (box) { box.hidden = true; box.innerHTML = ''; } sel = -1; }
-  function esc(s) { return s.replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
-  function render(items, term) {
-    if (!items.length) { box.innerHTML = '<div class="s-empty">No results for “' + esc(term) + '”</div>'; box.hidden = false; return; }
-    box.innerHTML = items.map(function (it) {
-      return '<a href="' + esc(it.url) + '?q=' + encodeURIComponent(term) + '"><div class="s-title">' + esc(it.label) +
-        ' <span class="pill fmt-' + esc(it.fmt) + '">' + esc(it.fmt) + '</span></div><div class="s-sub">' + (it.snippet || esc(it.desc)) + '</div></a>';
-    }).join('') + '<a href="/search?q=' + encodeURIComponent(term) + '"><div class="s-title">See all results →</div></a>';
-    box.hidden = false; sel = -1;
+  var scopeBtn = $('#scope'), scopeIn = $('#inscope'), SK = 'winman-scope';
+  function scopeOn() { return !!scopeBtn && scopeBtn.getAttribute('aria-pressed') === 'true'; }
+  function setScope(on, remember) {
+    if (!scopeBtn) return;
+    scopeBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (scopeIn) scopeIn.disabled = !on;
+    if (q) q.placeholder = on ? 'Search in ' + scopeBtn.dataset.scope + '…' : 'Search all docs…';
+    if (remember) { try { on ? localStorage.setItem(SK, '1') : localStorage.removeItem(SK); } catch (e) {} }
   }
+  if (scopeBtn) {
+    var stored = false;
+    try { stored = localStorage.getItem(SK) === '1'; } catch (e) {}
+    setScope(stored, false);
+    scopeBtn.addEventListener('click', function () {
+      setScope(!scopeOn(), true);
+      if (q) { q.focus(); q.dispatchEvent(new Event('input')); }
+    });
+  }
+  function closeSuggest() { if (box) { box.hidden = true; box.innerHTML = ''; } sel = -1; }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function inParam() { return scopeOn() ? '&in=' + encodeURIComponent(scopeBtn.dataset.scope) : ''; }
+  function render(data, term) {
+    var items = data.items || [], scopes = data.scopes || [], html = '';
+    if (data.scope) html += '<div class="s-scope">Searching in <b>' + esc(data.scope) + '</b></div>';
+    if (data.note) html += '<div class="s-note">' + esc(data.note) + '</div>';
+    scopes.forEach(function (s) {
+      html += '<a href="#" data-fill="' + esc(s) + ':"><div class="s-title">Search only in <b>' + esc(s) + '</b> →</div><div class="s-sub">type <code>' + esc(s) + ':words</code></div></a>';
+    });
+    if (!items.length && !scopes.length && !data.note) html += '<div class="s-empty">No results for “' + esc(term) + '”</div>';
+    var hq = data.hl ? '?q=' + encodeURIComponent(data.hl) : '';
+    html += items.map(function (it) {
+      return '<a href="' + esc(it.url) + hq + '"><div class="s-title">' + esc(it.label) +
+        ' <span class="pill fmt-' + esc(it.fmt) + '">' + esc(it.fmt) + '</span></div><div class="s-sub">' + (it.snippet || esc(it.desc)) + '</div></a>';
+    }).join('');
+    if (items.length) html += '<a href="/search?q=' + encodeURIComponent(term) + inParam() + '"><div class="s-title">See all results →</div></a>';
+    box.innerHTML = html; box.hidden = false; sel = -1;
+  }
+  function fill(text) { q.value = text; q.focus(); q.dispatchEvent(new Event('input')); }
   if (q && box) {
     q.addEventListener('input', function () {
       clearTimeout(timer);
@@ -44,8 +72,8 @@
       if (term.length < 2) { closeSuggest(); return; }
       timer = setTimeout(function () {
         var my = ++seq;
-        fetch('/api/search?limit=8&q=' + encodeURIComponent(term)).then(function (r) { return r.json(); }).then(function (items) {
-          if (my === seq && q.value.trim() === term) render(items, term);
+        fetch('/api/search?limit=8&q=' + encodeURIComponent(term) + inParam()).then(function (r) { return r.json(); }).then(function (data) {
+          if (my === seq && q.value.trim() === term) render(data, term);
         }).catch(function () {});
       }, 120);
     });
@@ -58,8 +86,15 @@
         links.forEach(function (a, i) { a.classList.toggle('sel', i === sel); });
         links[sel].scrollIntoView({ block: 'nearest' });
       } else if (e.key === 'Enter' && sel >= 0 && links[sel]) {
-        e.preventDefault(); location.href = links[sel].href;
+        e.preventDefault();
+        if (links[sel].dataset.fill) fill(links[sel].dataset.fill); else location.href = links[sel].href;
+      } else if (e.key === 'Tab' && !e.shiftKey && links[0] && links[0].dataset.fill && !box.hidden) {
+        e.preventDefault(); fill(links[0].dataset.fill);
       } else if (e.key === 'Escape') { closeSuggest(); q.blur(); }
+    });
+    box.addEventListener('click', function (e) {
+      var a = e.target.closest('a[data-fill]');
+      if (a) { e.preventDefault(); fill(a.dataset.fill); }
     });
     document.addEventListener('click', function (e) { if (!e.target.closest('.search')) closeSuggest(); });
   }

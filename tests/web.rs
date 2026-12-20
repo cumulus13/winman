@@ -34,6 +34,10 @@ fn put(root: &std::path::Path, rel: &str, content: &str) {
 }
 
 fn start(tag: &str) -> Server {
+    start_with(tag, &[])
+}
+
+fn start_with(tag: &str, extra: &[(&str, &str)]) -> Server {
     let root = std::env::temp_dir().join(format!("winman-web-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     put(
@@ -57,6 +61,14 @@ fn start(tag: &str) -> Server {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>",
     );
     put(&root, "tmux.1", ".TH TMUX 1\n.SH NAME\ntmux \\- terminal multiplexer\n.SH DESCRIPTION\nThe \\fBtmux\\fR tool.\n");
+    put(
+        &root,
+        "other-tool/README.md",
+        "# other-tool\n\nAlso mentions zebracrossing, plus a draft marker.\n",
+    );
+    for (rel, text) in extra {
+        put(&root, rel, text);
+    }
     fs::write(root.join("secret.png"), "not for you").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_man"))
         .args(["--web", "--no-open", "--port", "0"])
@@ -196,7 +208,8 @@ fn search_api_redirects_and_assets() {
     let r = get(&s, "/api/search?q=zebra&limit=5");
     assert!(r.headers.to_lowercase().contains("application/json"));
     assert!(
-        r.body.starts_with("[{\"label\":\"mpd-lyrics/USAGE\"")
+        r.body.starts_with("{\"scope\":null")
+            && r.body.contains("\"label\":\"mpd-lyrics/USAGE\"")
             && r.body.contains("\"url\":\"/d/mpd-lyrics/usage\""),
         "{}",
         r.body
@@ -301,4 +314,139 @@ fn cli_arguments_choose_the_first_page() {
         .trim_end()
         .ends_with("/search?q=unknown%20thing"));
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn scoped_search_syntax_filters_and_chips() {
+    let s = start("scope");
+    let all = get(&s, "/search?q=zebracrossing").body;
+    assert!(
+        all.contains("mpd-lyrics/USAGE") && all.contains(">other-tool<"),
+        "{all}"
+    );
+
+    // `tool:words`, with a unique prefix
+    let b = get(&s, "/search?q=mpd:zebracrossing").body;
+    assert!(
+        b.contains("mpd-lyrics/USAGE") && !b.contains(">other-tool<"),
+        "{b}"
+    );
+    assert!(
+        b.contains("class=\"chip\"")
+            && b.contains("in: <b>mpd-lyrics</b>")
+            && b.contains("href=\"/search?q=zebracrossing\""),
+        "{b}"
+    );
+    assert!(
+        b.contains("in mpd-lyrics"),
+        "result count mentions the scope: {b}"
+    );
+
+    // one document / sub-folder, and browsing a scope with no words
+    let b = get(&s, "/search?q=mpd-lyrics/usage:keys").body;
+    assert!(
+        b.contains("mpd-lyrics/USAGE") && !b.contains(">mpd-lyrics</a>"),
+        "{b}"
+    );
+    let b = get(&s, "/search?q=mpd-lyrics:").body;
+    assert!(
+        b.contains("3 results")
+            && b.contains("mpd-lyrics/docs/architecture")
+            && b.contains("mpd-lyrics/USAGE"),
+        "{b}"
+    );
+
+    // explicit `in:`, the `in` form parameter, and removing the chip
+    assert!(!get(&s, "/search?q=in:mpd-lyrics+zebracrossing")
+        .body
+        .contains(">other-tool<"));
+    let b = get(&s, "/search?q=zebracrossing&in=other-tool").body;
+    assert!(
+        b.contains(">other-tool<")
+            && !b.contains("mpd-lyrics/USAGE")
+            && b.contains("name=\"in\" value=\"other-tool\""),
+        "{b}"
+    );
+
+    // unresolved shorthand is just text; explicit unknown scope explains itself
+    assert!(get(&s, "/search?q=nosuchtool:zebracrossing")
+        .body
+        .contains("No results"));
+    let b = get(&s, "/search?q=in:nosuchtool+zebracrossing").body;
+    assert!(
+        b.contains("No tool or document matches") && !b.contains("hit-item"),
+        "{b}"
+    );
+
+    // phrases, exclusions, formats
+    assert!(get(&s, "/search?q=%22also+mentions%22")
+        .body
+        .contains(">other-tool<"));
+    assert!(!get(&s, "/search?q=zebracrossing+!draft")
+        .body
+        .contains(">other-tool<"));
+    let b = get(&s, "/search?q=fmt:man").body;
+    assert!(
+        b.contains(">tmux<") && !b.contains("mpd-lyrics/USAGE") && b.contains("fmt: <b>man</b>"),
+        "{b}"
+    );
+    assert!(get(&s, "/search?q=fmt:nope+x")
+        .body
+        .contains("Unknown format"));
+    assert!(get(&s, "/search?q=x").body.contains("Search tips"));
+}
+
+#[test]
+fn ambiguous_scope_and_api_completion() {
+    let s = start_with(
+        "amb",
+        &[("mpd-extra/README.md", "# mpd-extra\n\nzebracrossing too\n")],
+    );
+    let b = get(&s, "/search?q=mpd:zebracrossing").body;
+    assert!(
+        b.contains("matches several tools: mpd-extra, mpd-lyrics") && !b.contains("hit-item"),
+        "{b}"
+    );
+    let b = get(&s, "/search?q=mpd-l:zebracrossing").body;
+    assert!(
+        b.contains("mpd-lyrics/USAGE") && !b.contains("mpd-extra"),
+        "{b}"
+    );
+
+    let r = get(&s, "/api/search?q=mpd-l:zebra&limit=5").body;
+    assert!(
+        r.starts_with("{\"scope\":\"mpd-lyrics\"")
+            && r.contains("\"hl\":\"zebra\"")
+            && r.contains("mpd-lyrics/USAGE"),
+        "{r}"
+    );
+    let r = get(&s, "/api/search?q=zebracrossing&in=other-tool").body;
+    assert!(
+        r.starts_with("{\"scope\":\"other-tool\"") && !r.contains("mpd-lyrics/USAGE"),
+        "{r}"
+    );
+    let r = get(&s, "/api/search?q=mpd").body;
+    assert!(
+        r.contains("\"scopes\":[\"mpd-extra\",\"mpd-lyrics\"]"),
+        "{r}"
+    );
+    let r = get(&s, "/api/search?q=mpd:").body;
+    assert!(r.contains("\"note\":\"“mpd” matches several tools"), "{r}");
+}
+
+#[test]
+fn doc_pages_offer_the_tool_scope_toggle() {
+    let s = start("toggle");
+    let b = get(&s, "/d/mpd-lyrics/usage").body;
+    assert!(
+        b.contains("id=\"scope\"")
+            && b.contains("data-scope=\"mpd-lyrics\"")
+            && b.contains("name=\"in\" id=\"inscope\" value=\"mpd-lyrics\" disabled"),
+        "{b}"
+    );
+    assert!(!get(&s, "/").body.contains("id=\"scope\""));
+    // highlight words survive the round trip from the results page
+    assert!(get(&s, "/search?q=mpd-lyrics:zebracrossing")
+        .body
+        .contains("/d/mpd-lyrics/usage?q=zebracrossing"));
 }

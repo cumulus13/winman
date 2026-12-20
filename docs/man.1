@@ -127,6 +127,29 @@ Search forward or backward and repeat. Patterns are regular expressions with sma
 .TP
 .B Esc h q
 Clear the highlight, show help, quit.
+.SH WEB SEARCH SYNTAX
+The search box of \fBman \-\-web\fR understands:
+.TP
+.B words
+All words must match.
+.TP
+.BI tool: words
+Search only inside \fItool\fR (a unique prefix is enough). \fItool\fR\fB:\fR alone lists its documents.
+.TP
+.BI tool/doc: words
+Search only inside one document or sub-folder.
+.TP
+.B \(dqexact phrase\(dq
+Words in that order.
+.TP
+.BI ! word
+Exclude documents containing \fIword\fR.
+.TP
+.BI fmt: format
+Only man, md, html, text or help documents.
+.TP
+.BI in: tool
+Explicit form of the scope; may be combined with the other forms.
 .SH FILES
 .TP
 .I %LOCALAPPDATA%\\winman\\docs

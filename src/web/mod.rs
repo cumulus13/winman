@@ -303,6 +303,8 @@ struct Page {
     mermaid: bool,
     wide: bool,
     q: String,
+    /// on document pages: the tool, offered as a "search only here" toggle
+    scope_tool: Option<String>,
 }
 
 fn render_page(p: &Page) -> String {
@@ -327,17 +329,25 @@ fn render_page(p: &Page) -> String {
     } else {
         "layout"
     };
+    let scopebtn = match &p.scope_tool {
+        Some(t) => format!(
+            "<button type=\"button\" id=\"scope\" class=\"scopebtn\" aria-pressed=\"false\" data-scope=\"{0}\" title=\"Search only in {0}\">in: {0}</button><input type=\"hidden\" name=\"in\" id=\"inscope\" value=\"{0}\" disabled>",
+            escape(t)
+        ),
+        None => String::new(),
+    };
     let mermaid = if p.mermaid {
         "<script src=\"/assets/mermaid.min.js\" defer></script>\n"
     } else {
         ""
     };
     format!(
-        "<!doctype html>\n<html lang=\"en\" data-theme=\"light\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"author\" content=\"{author}\">\n<title>{title} · man</title>\n<script src=\"/assets/theme.js\"></script>\n<link rel=\"stylesheet\" href=\"/assets/app.css\">\n<link rel=\"stylesheet\" href=\"/assets/syntax.css\">\n<link rel=\"icon\" href=\"/assets/favicon.svg\" type=\"image/svg+xml\">\n</head>\n<body>\n<header class=\"topbar\">\n<button id=\"menu\" class=\"iconbtn\" type=\"button\" aria-label=\"Toggle navigation\">☰</button>\n<a class=\"brand\" href=\"/\"><b>man</b><span> web</span></a>\n<form class=\"search\" action=\"/search\" method=\"get\" role=\"search\"><input id=\"q\" name=\"q\" type=\"search\" placeholder=\"Search all docs…\" autocomplete=\"off\" value=\"{q}\" aria-label=\"Search\"><kbd>/</kbd><div id=\"suggest\" class=\"suggest\" hidden></div></form>\n<button id=\"theme\" class=\"iconbtn\" type=\"button\" aria-label=\"Change theme\">◐</button>\n</header>\n<div class=\"{layout}\">\n{side}\n<main class=\"content\">\n{body}\n</main>\n{toc}\n</div>\n{footer}\n{mermaid}<script src=\"/assets/app.js\" defer></script>\n</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"en\" data-theme=\"light\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"author\" content=\"{author}\">\n<title>{title} · man</title>\n<script src=\"/assets/theme.js\"></script>\n<link rel=\"stylesheet\" href=\"/assets/app.css\">\n<link rel=\"stylesheet\" href=\"/assets/syntax.css\">\n<link rel=\"icon\" href=\"/assets/favicon.svg\" type=\"image/svg+xml\">\n</head>\n<body>\n<header class=\"topbar\">\n<button id=\"menu\" class=\"iconbtn\" type=\"button\" aria-label=\"Toggle navigation\">☰</button>\n<a class=\"brand\" href=\"/\"><b>man</b><span> web</span></a>\n<form class=\"search\" action=\"/search\" method=\"get\" role=\"search\">{scopebtn}<input id=\"q\" name=\"q\" type=\"search\" placeholder=\"Search all docs…\" autocomplete=\"off\" value=\"{q}\" aria-label=\"Search\"><kbd>/</kbd><div id=\"suggest\" class=\"suggest\" hidden></div></form>\n<button id=\"theme\" class=\"iconbtn\" type=\"button\" aria-label=\"Change theme\">◐</button>\n</header>\n<div class=\"{layout}\">\n{side}\n<main class=\"content\">\n{body}\n</main>\n{toc}\n</div>\n{footer}\n{mermaid}<script src=\"/assets/app.js\" defer></script>\n</body>\n</html>\n",
         title = escape(&p.title),
         footer = footer_html(),
         author = escape(crate::about::AUTHOR),
         q = escape(&p.q),
+        scopebtn = scopebtn,
         body = p.body,
     )
 }
@@ -656,6 +666,7 @@ fn doc_page(app: &App, slug: &str, q: &str) -> Response {
             title: d.label.clone(),
             body,
             sidebar: sidebar_for(&snap, idx),
+            scope_tool: Some(tool.key.clone()),
             toc,
             mermaid,
             q: q.to_string(),
@@ -729,49 +740,259 @@ fn home_page(app: &App) -> Response {
     )
 }
 
-fn search_hits(snap: &Arc<Snapshot>, app: &App, q: &str, limit: usize) -> Vec<search::Hit> {
-    let ix = snap
-        .search
-        .get_or_init(|| Arc::new(search::build(&snap.docs, &app.theme)))
-        .clone();
-    // `search::Entry.idx` follows the order of `snap.docs`
-    search::query(&ix, &snap.docs, q, limit)
+// ---- search: scopes (`tool:words`), filters and results
+
+enum ScopeKind {
+    Tool(usize),
+    Path(String),
 }
 
-fn search_page(app: &App, q: &str) -> Response {
+enum ScopeRes {
+    Found { display: String, kind: ScopeKind },
+    Ambiguous(Vec<String>),
+    Unknown(String),
+}
+
+/// `mpdpop` (tool or unique prefix) or `mpdpop/usage` / `mpdpop/docs` (document path prefix).
+fn resolve_scope(snap: &Snapshot, text: &str) -> ScopeRes {
+    let s = text.trim().trim_matches('/').to_lowercase();
+    if s.is_empty() {
+        return ScopeRes::Unknown(text.trim().to_string());
+    }
+    if s.contains('/') {
+        let pre = format!("{s}/");
+        let any = snap.docs.iter().any(|d| {
+            let l = d.label.to_lowercase();
+            l == s || l.starts_with(&pre)
+        });
+        return if any {
+            ScopeRes::Found {
+                display: s.clone(),
+                kind: ScopeKind::Path(s),
+            }
+        } else {
+            ScopeRes::Unknown(text.trim().to_string())
+        };
+    }
+    if let Some(&t) = snap.tool_idx.get(&s) {
+        return ScopeRes::Found {
+            display: snap.tools[t].key.clone(),
+            kind: ScopeKind::Tool(t),
+        };
+    }
+    let mut m: Vec<usize> = snap
+        .tool_idx
+        .iter()
+        .filter(|(k, _)| k.starts_with(&s))
+        .map(|(_, v)| *v)
+        .collect();
+    m.sort_by_key(|&t| snap.tools[t].key.to_lowercase());
+    match m.len() {
+        0 => ScopeRes::Unknown(text.trim().to_string()),
+        1 => ScopeRes::Found {
+            display: snap.tools[m[0]].key.clone(),
+            kind: ScopeKind::Tool(m[0]),
+        },
+        _ => ScopeRes::Ambiguous(m.iter().map(|&t| snap.tools[t].key.clone()).collect()),
+    }
+}
+
+fn scope_mask(snap: &Snapshot, kind: &ScopeKind) -> Vec<bool> {
+    match kind {
+        ScopeKind::Tool(t) => snap.doc_tool.iter().map(|x| x == t).collect(),
+        ScopeKind::Path(p) => {
+            let pre = format!("{p}/");
+            snap.docs
+                .iter()
+                .map(|d| {
+                    let l = d.label.to_lowercase();
+                    l == *p || l.starts_with(&pre)
+                })
+                .collect()
+        }
+    }
+}
+
+struct Outcome {
+    hits: Vec<search::Hit>,
+    parsed: search::Parsed,
+    scope: Option<ScopeRes>,
+    from_param: bool,
+    notes: Vec<String>,
+    /// words to highlight inside an opened document
+    hl: String,
+}
+
+fn do_search(snap: &Arc<Snapshot>, app: &App, q: &str, in_param: &str, limit: usize) -> Outcome {
+    let mut parsed = search::parse(q);
+    let mut scope: Option<ScopeRes> = None;
+    let mut from_param = false;
+    if let Some((text, implicit)) = parsed.scope.clone() {
+        let r = resolve_scope(snap, &text);
+        if implicit && matches!(r, ScopeRes::Unknown(_)) {
+            // `word:` was just text (a URL, "key: value", …)
+            parsed = search::parse_with(q, false);
+        } else {
+            scope = Some(r);
+        }
+    }
+    if scope.is_none() && parsed.scope.is_none() && !in_param.trim().is_empty() {
+        scope = Some(resolve_scope(snap, in_param));
+        from_param = true;
+    }
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(f) = &parsed.fmt_bad {
+        notes.push(format!(
+            "Unknown format “{f}” — use man, md, html, text or help."
+        ));
+    }
+    let typed = parsed
+        .scope
+        .as_ref()
+        .map_or_else(|| in_param.to_string(), |s| s.0.clone());
+    let mut blocked = false;
+    match &scope {
+        Some(ScopeRes::Ambiguous(c)) => {
+            blocked = true;
+            notes.push(format!(
+                "“{typed}” matches several tools: {}. Type a longer name.",
+                c.join(", ")
+            ));
+        }
+        Some(ScopeRes::Unknown(t)) => {
+            blocked = true;
+            notes.push(format!("No tool or document matches “{t}”."));
+        }
+        _ => {}
+    }
+    let mask = match &scope {
+        Some(ScopeRes::Found { kind, .. }) => Some(scope_mask(snap, kind)),
+        _ => None,
+    };
+    let browse = mask.is_some() || parsed.fmt.is_some();
+    let hits = if blocked {
+        Vec::new()
+    } else {
+        let ix = snap
+            .search
+            .get_or_init(|| Arc::new(search::build(&snap.docs, &app.theme)))
+            .clone();
+        let keep = |i: usize| mask.as_ref().is_none_or(|m| m[i]);
+        search::query(&ix, &snap.docs, &parsed, &keep, browse, limit)
+    };
+    let hl = parsed.positives().join(" ");
+    Outcome {
+        hits,
+        parsed,
+        scope,
+        from_param,
+        notes,
+        hl,
+    }
+}
+
+fn chip(kind: &str, value: &str, remove_href: &str) -> String {
+    format!(
+        "<span class=\"chip\">{kind}: <b>{}</b><a href=\"{}\" aria-label=\"Remove filter\" title=\"Remove\">✕</a></span>",
+        escape(value),
+        escape(remove_href)
+    )
+}
+
+const TIPS: &str = "<details class=\"tips\"><summary>Search tips</summary><table><tr><td><code>mpdpop:fade</code></td><td>only inside the tool <i>mpdpop</i> (a unique prefix is enough: <code>mpd:fade</code>); <code>mpdpop:</code> alone lists its documents</td></tr><tr><td><code>mpdpop/usage:keys</code></td><td>only inside one document or sub-folder</td></tr><tr><td><code>\"exact phrase\"</code></td><td>the words in that order</td></tr><tr><td><code>!draft</code></td><td>exclude documents containing the word</td></tr><tr><td><code>fmt:md</code></td><td>only one format: <code>md</code>, <code>man</code>, <code>html</code>, <code>text</code>, <code>help</code></td></tr><tr><td><code>in:tool</code></td><td>same as <code>tool:</code> but explicit; combine freely: <code>in:mpdpop fmt:md \"fade lines\" !beta</code></td></tr></table><p>All words must match. Names rank above descriptions above body text.</p></details>";
+
+fn search_page(app: &App, q: &str, in_param: &str) -> Response {
     let snap = app.snapshot();
     let t0 = Instant::now();
-    let hits = search_hits(&snap, app, q, 60);
-    let mut body = format!("<div class=\"results\"><h1>Search</h1><form action=\"/search\" method=\"get\"><input name=\"q\" type=\"search\" value=\"{}\" autofocus aria-label=\"Search\"><button type=\"submit\">Search</button></form>", escape(q));
-    if q.trim().is_empty() {
-        body.push_str(
-            "<p class=\"sub\">Type words to search every document (all words must match).</p>",
-        );
-    } else if hits.is_empty() {
-        body.push_str(&format!(
-            "<div class=\"empty\"><h1>No results</h1><p>Nothing matches “{}”.</p></div>",
-            escape(q)
+    let o = do_search(&snap, app, q, in_param, 60);
+    let hidden_in = if o.from_param {
+        format!(
+            "<input type=\"hidden\" name=\"in\" value=\"{}\">",
+            escape(in_param)
+        )
+    } else {
+        String::new()
+    };
+    let in_suffix = if o.from_param {
+        format!("&in={}", enc(in_param))
+    } else {
+        String::new()
+    };
+    let mut body = format!(
+        "<div class=\"results\"><h1>Search</h1><form action=\"/search\" method=\"get\"><input name=\"q\" type=\"search\" value=\"{}\" autofocus aria-label=\"Search\" placeholder=\"words · tool:words · &quot;phrase&quot; · fmt:md · !exclude\">{hidden_in}<button type=\"submit\">Search</button></form>",
+        escape(q)
+    );
+    let mut chips = String::new();
+    let mut scope_label = String::new();
+    if let Some(ScopeRes::Found { display, .. }) = &o.scope {
+        let href = if o.from_param {
+            format!("/search?q={}", enc(q))
+        } else {
+            format!(
+                "/search?q={}{in_suffix}",
+                enc(&o.parsed.without(search::Tk::Scope))
+            )
+        };
+        chips.push_str(&chip("in", display, &href));
+        scope_label = format!(" · in {}", escape(display));
+    }
+    if let Some(f) = o.parsed.fmt {
+        chips.push_str(&chip(
+            "fmt",
+            f.label(),
+            &format!(
+                "/search?q={}{in_suffix}",
+                enc(&o.parsed.without(search::Tk::Fmt))
+            ),
         ));
+    }
+    if !chips.is_empty() {
+        body.push_str(&format!("<div class=\"chips\">{chips}</div>"));
+    }
+    for n in &o.notes {
+        body.push_str(&format!("<p class=\"note\">{}</p>", escape(n)));
+    }
+    let has_query = !q.trim().is_empty() || !in_param.trim().is_empty();
+    if !has_query {
+        body.push_str("<p class=\"sub\">Type words to search every document (all words must match). Narrow it down with <code>tool:words</code>, <code>\"a phrase\"</code>, <code>!exclude</code>, <code>fmt:md</code> — see the tips below.</p>");
+    } else if o.hits.is_empty() {
+        if o.notes.is_empty() {
+            body.push_str(&format!(
+                "<div class=\"empty\"><h1>No results</h1><p>Nothing matches “{}”{}.</p></div>",
+                escape(q),
+                scope_label
+            ));
+        }
     } else {
         body.push_str(&format!(
-            "<p class=\"sub\">{} result{} in {} ms</p>",
-            hits.len(),
-            if hits.len() == 1 { "" } else { "s" },
+            "<p class=\"sub\">{} result{}{} · {} ms</p>",
+            o.hits.len(),
+            if o.hits.len() == 1 { "" } else { "s" },
+            scope_label,
             t0.elapsed().as_millis()
         ));
-        for h in &hits {
+        for h in &o.hits {
             let d = &snap.docs[h.idx];
+            let sn = if h.snippet.is_empty() {
+                escape(&index::describe(d))
+            } else {
+                h.snippet.clone()
+            };
+            let link_q = if o.hl.is_empty() {
+                String::new()
+            } else {
+                format!("?q={}", enc(&o.hl))
+            };
             body.push_str(&format!(
-                "<div class=\"hit-item\"><div class=\"t\"><a href=\"/d/{}?q={}\">{}</a> {}</div><div class=\"sn\">{}</div><div class=\"p\">{}</div></div>",
+                "<div class=\"hit-item\"><div class=\"t\"><a href=\"/d/{}{link_q}\">{}</a> {}</div><div class=\"sn\">{sn}</div><div class=\"p\">{}</div></div>",
                 enc(&snap.slug[h.idx]),
-                enc(q),
                 escape(&d.label),
                 fmt_pill(d.format),
-                h.snippet,
                 escape(&d.path.display().to_string())
             ));
         }
     }
+    body.push_str(TIPS);
     body.push_str("</div>");
     html_resp(
         StatusCode::OK,
@@ -785,10 +1006,11 @@ fn search_page(app: &App, q: &str) -> Response {
     )
 }
 
-fn api_search(app: &App, q: &str, limit: usize) -> Response {
+fn api_search(app: &App, q: &str, in_param: &str, limit: usize) -> Response {
     let snap = app.snapshot();
-    let hits = search_hits(&snap, app, q, limit.clamp(1, 50));
-    let items: Vec<String> = hits
+    let o = do_search(&snap, app, q, in_param, limit.clamp(1, 50));
+    let items: Vec<String> = o
+        .hits
         .iter()
         .map(|h| {
             let d = &snap.docs[h.idx];
@@ -802,7 +1024,34 @@ fn api_search(app: &App, q: &str, limit: usize) -> Response {
             )
         })
         .collect();
-    json_resp(format!("[{}]", items.join(",")))
+    let scope = match &o.scope {
+        Some(ScopeRes::Found { display, .. }) => json_str(display),
+        _ => "null".to_string(),
+    };
+    // offer "search only in <tool>" while the user is still typing a single word
+    let qt = q.trim();
+    let mut scopes: Vec<String> = Vec::new();
+    if o.scope.is_none()
+        && qt.chars().count() >= 2
+        && !qt.contains(char::is_whitespace)
+        && !qt.contains(':')
+    {
+        let ql = qt.to_lowercase();
+        scopes = snap
+            .tools
+            .iter()
+            .filter(|t| t.key.to_lowercase().starts_with(&ql))
+            .take(3)
+            .map(|t| json_str(&t.key))
+            .collect();
+    }
+    json_resp(format!(
+        "{{\"scope\":{scope},\"note\":{},\"hl\":{},\"scopes\":[{}],\"items\":[{}]}}",
+        json_str(o.notes.first().map_or("", String::as_str)),
+        json_str(&o.hl),
+        scopes.join(","),
+        items.join(",")
+    ))
 }
 
 // ---------------------------------------------------------------- handlers
@@ -845,17 +1094,19 @@ async fn tool_h(State(app): State<Arc<App>>, AxPath(tool): AxPath<String>) -> Re
 
 async fn search_h(State(app): State<Arc<App>>, uri: Uri) -> Response {
     let q = query_param(&uri, "q").unwrap_or_default();
-    tokio::task::spawn_blocking(move || search_page(&app, &q))
+    let scope = query_param(&uri, "in").unwrap_or_default();
+    tokio::task::spawn_blocking(move || search_page(&app, &q, &scope))
         .await
         .unwrap_or_else(|_| not_found("internal error"))
 }
 
 async fn api_search_h(State(app): State<Arc<App>>, uri: Uri) -> Response {
     let q = query_param(&uri, "q").unwrap_or_default();
+    let scope = query_param(&uri, "in").unwrap_or_default();
     let limit = query_param(&uri, "limit")
         .and_then(|l| l.parse().ok())
         .unwrap_or(10);
-    tokio::task::spawn_blocking(move || api_search(&app, &q, limit))
+    tokio::task::spawn_blocking(move || api_search(&app, &q, &scope, limit))
         .await
         .unwrap_or_else(|_| not_found("internal error"))
 }

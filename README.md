@@ -61,6 +61,9 @@ A local documentation site built from the same folders as the CLI, nothing to in
 
 * **Pretty, organised reading:** per-tool sidebar, "On this page" table of contents with scroll-spy, breadcrumbs,
   previous/next, reading time, last-updated date, heading anchors, *Source* and *Copy path* buttons, mobile layout, print styles.
+* **Scoped search:** type `mpdpop:fade lines` to search only inside the tool *mpdpop* (a unique prefix works: `mpd:fade`;
+  `mpdpop:` alone lists its documents). On a document page the **in: tool** button next to the search box does the same
+  without typing. Full syntax below.
 * **Search:** instant suggestions while typing (`/` or `Ctrl+K` focuses the box), a full-text results page with highlighted
   snippets (all words must match; names rank above descriptions above body text), and the matches highlighted inside the opened doc.
   The home page filters hundreds of tools as you type.
@@ -73,6 +76,23 @@ A local documentation site built from the same folders as the CLI, nothing to in
   (`![logo](assets/logo.svg)`) are resolved to the right page/file, even when docs were copied flat with `--add`.
 * **Everything else:** man pages (roff/mdoc), HTML docs (sanitised), text and `--help` captures are rendered too, with a section TOC.
 * **Live:** new/changed files appear within ~2 seconds, no restart.
+
+### Search syntax (web)
+
+| You type | Meaning |
+|---|---|
+| `fade lines` | all words must match; names rank above descriptions above body text |
+| `mpdpop:fade lines` | only inside the tool `mpdpop` (unique prefix ok); `mpdpop:` alone lists its documents |
+| `mpdpop/usage:keys` | only inside one document, or a sub-folder (`mpdpop/docs:keys`) |
+| `"exact phrase"` | the words in that order |
+| `!draft` | exclude documents containing the word (a leading `-` is *not* an operator, so `-pipe` and `--add` are found literally) |
+| `fmt:md` | one format only: `md`, `man`, `html`, `text`, `help` (`fmt:man` alone lists all man pages) |
+| `in:mpdpop` | explicit form of `mpdpop:`; combine freely: `in:mpdpop fmt:md "fade lines" !beta` |
+
+While you type a single word, the dropdown also offers **Search only in <tool> →** (click or `Tab` to insert `tool:`).
+The results page shows removable chips for the active scope/format and a *Search tips* box. If the part before `:` is not a tool
+(a URL, `key: value`), the text is searched as plain words; an explicit `in:nosuch` or an ambiguous prefix explains itself.
+The same queries work against the JSON endpoint `/api/search?q=…&in=TOOL&limit=N`.
 
 Security: binds to `127.0.0.1` only (`--host 0.0.0.0` exposes your docs to the network and prints a warning); requests whose
 `Host` is not loopback are rejected (DNS-rebinding protection); raw HTML inside Markdown/HTML docs goes through an allow-list sanitiser

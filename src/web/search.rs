@@ -83,13 +83,6 @@ pub fn build(docs: &[Doc], th: &Theme) -> Index {
     Index { entries }
 }
 
-fn tokens(q: &str) -> Vec<String> {
-    q.split_whitespace()
-        .map(|t| t.to_lowercase())
-        .filter(|t| !t.is_empty())
-        .collect()
-}
-
 fn token_regex(toks: &[String]) -> Option<Regex> {
     if toks.is_empty() {
         return None;
@@ -149,30 +142,198 @@ fn snippet(text: &str, re: &Regex, markdown: bool) -> String {
     out
 }
 
-pub fn query(ix: &Index, docs: &[Doc], q: &str, limit: usize) -> Vec<Hit> {
-    let toks = tokens(q);
-    if toks.is_empty() {
+// ------------------------------------------------------------------ query syntax
+
+/// Kind of a raw query token (used to build "remove this filter" links).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tk {
+    Scope,
+    Fmt,
+    Word,
+}
+
+/// A parsed search query.
+///
+/// Syntax: `words`, `"exact phrase"`, `!excluded`, `fmt:md|man|html|text|help`,
+/// `in:SCOPE` / `tool:SCOPE`, and as the *first* word `SCOPE:words` where SCOPE is a tool name
+/// (or unique prefix) or a document path such as `tool/usage`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Parsed {
+    pub terms: Vec<String>,
+    pub phrases: Vec<String>,
+    pub exclude: Vec<String>,
+    pub fmt: Option<Format>,
+    pub fmt_bad: Option<String>,
+    /// (scope text as typed, implicit `scope:` shorthand?)
+    pub scope: Option<(String, bool)>,
+    tokens: Vec<(Tk, String)>,
+}
+
+impl Parsed {
+    /// Positive search words: terms and phrases.
+    pub fn positives(&self) -> Vec<String> {
+        self.terms
+            .iter()
+            .chain(self.phrases.iter())
+            .cloned()
+            .collect()
+    }
+
+    /// The query text without tokens of kind `drop` (for "remove filter" links).
+    pub fn without(&self, drop: Tk) -> String {
+        self.tokens
+            .iter()
+            .filter(|t| t.0 != drop)
+            .map(|t| t.1.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+fn split_raw(q: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut inq = false;
+    for c in q.chars() {
+        if c == '"' {
+            inq = !inq;
+            cur.push(c);
+        } else if c.is_whitespace() && !inq {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(c);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn is_key(k: &str) -> bool {
+    !k.is_empty()
+        && k.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
+}
+
+fn add_word(p: &mut Parsed, body: &str, neg: bool) {
+    if let Some(rest) = body.strip_prefix('"') {
+        let phrase = rest.trim_end_matches('"').trim().to_lowercase();
+        if phrase.is_empty() {
+            return;
+        }
+        if neg {
+            p.exclude.push(phrase);
+        } else {
+            p.phrases.push(phrase);
+        }
+    } else {
+        let w = body.to_lowercase();
+        if w.is_empty() {
+            return;
+        }
+        if neg {
+            p.exclude.push(w);
+        } else {
+            p.terms.push(w);
+        }
+    }
+}
+
+pub fn parse(q: &str) -> Parsed {
+    parse_with(q, true)
+}
+
+/// `implicit`: allow the `scope:words` shorthand on the first word.
+pub fn parse_with(q: &str, implicit: bool) -> Parsed {
+    let mut p = Parsed::default();
+    for (i, raw) in split_raw(q).into_iter().enumerate() {
+        let (neg, body) = match raw.strip_prefix('!') {
+            Some(r) if !r.is_empty() => (true, r.to_string()),
+            _ => (false, raw.clone()),
+        };
+        if !neg && !body.starts_with('"') {
+            if let Some((k, v)) = body.split_once(':') {
+                if is_key(k) {
+                    match k.to_lowercase().as_str() {
+                        "fmt" | "format" | "type" => {
+                            if !v.is_empty() {
+                                match Format::parse(v) {
+                                    Some(f) => p.fmt = Some(f),
+                                    None => p.fmt_bad = Some(v.to_string()),
+                                }
+                            }
+                            p.tokens.push((Tk::Fmt, raw));
+                            continue;
+                        }
+                        "in" | "tool" | "scope" => {
+                            if !v.is_empty() {
+                                p.scope = Some((v.to_string(), false));
+                            }
+                            p.tokens.push((Tk::Scope, raw));
+                            continue;
+                        }
+                        _ if implicit && i == 0 && p.scope.is_none() => {
+                            p.scope = Some((k.to_string(), true));
+                            p.tokens.push((Tk::Scope, format!("{k}:")));
+                            if !v.is_empty() {
+                                add_word(&mut p, v, false);
+                                p.tokens.push((Tk::Word, v.to_string()));
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        add_word(&mut p, &body, neg);
+        p.tokens.push((Tk::Word, raw));
+    }
+    p
+}
+
+/// Run a parsed query. `keep(doc_idx)` restricts the candidate docs (scope); with `browse` and no
+/// positive words, every kept doc is returned (so `tool:` alone lists a tool's documents).
+pub fn query(
+    ix: &Index,
+    docs: &[Doc],
+    p: &Parsed,
+    keep: &dyn Fn(usize) -> bool,
+    browse: bool,
+    limit: usize,
+) -> Vec<Hit> {
+    let toks = p.positives();
+    if toks.is_empty() && !browse {
         return Vec::new();
     }
-    let phrase = toks.join(" ");
+    let phrase = p.terms.join(" ");
     let mut scored: Vec<(i64, usize)> = Vec::new();
     for (ei, e) in ix.entries.iter().enumerate() {
+        if !keep(e.idx) {
+            continue;
+        }
+        if let Some(f) = p.fmt {
+            if docs.get(e.idx).map(|d| d.format) != Some(f) {
+                continue;
+            }
+        }
+        if p.exclude.iter().any(|x| {
+            e.label_l.contains(x.as_str())
+                || e.desc_l.contains(x.as_str())
+                || e.text_l.contains(x.as_str())
+        }) {
+            continue;
+        }
         let mut score = 0i64;
         let mut ok = true;
         for t in &toks {
             let in_label = e.label_l.contains(t.as_str());
             let in_desc = e.desc_l.contains(t.as_str());
-            let cnt = if in_label || in_desc {
-                0
-            } else {
-                e.text_l.matches(t.as_str()).count()
-            };
-            let cnt_any = if cnt > 0 {
-                cnt
-            } else {
-                usize::from(e.text_l.contains(t.as_str()))
-            };
-            if !in_label && !in_desc && cnt_any == 0 {
+            let cnt = e.text_l.matches(t.as_str()).count();
+            if !in_label && !in_desc && cnt == 0 {
                 ok = false;
                 break;
             }
@@ -185,12 +346,12 @@ pub fn query(ix: &Index, docs: &[Doc], q: &str, limit: usize) -> Vec<Hit> {
             if in_desc {
                 score += 25;
             }
-            score += (e.text_l.matches(t.as_str()).count().min(30) * 2) as i64;
+            score += (cnt.min(30) * 2) as i64;
         }
         if !ok {
             continue;
         }
-        if toks.len() > 1 && e.text_l.contains(&phrase) {
+        if p.terms.len() > 1 && e.text_l.contains(&phrase) {
             score += 30;
         }
         scored.push((score - (e.label_l.len() as i64) / 8, ei));
@@ -246,6 +407,14 @@ mod tests {
         (docs, Index { entries })
     }
 
+    fn run(ix: &Index, docs: &[Doc], q: &str) -> Vec<String> {
+        let p = parse(q);
+        query(ix, docs, &p, &|_| true, p.fmt.is_some(), 20)
+            .iter()
+            .map(|h| docs[h.idx].label.clone())
+            .collect()
+    }
+
     #[test]
     fn and_semantics_ranking_and_snippets() {
         let (docs, ix) = ix(&[
@@ -260,19 +429,89 @@ mod tests {
             ("other/zebra.md", "unrelated"),
             ("misc.md", "nothing here"),
         ]);
-        let h = query(&ix, &docs, "zebra notifications", 10);
-        let labels: Vec<&str> = h.iter().map(|x| docs[x.idx].label.as_str()).collect();
+        let labels = run(&ix, &docs, "zebra notifications");
         assert_eq!(labels.len(), 2, "{labels:?}");
-        assert!(labels.contains(&"hub/api") && labels.contains(&"hub/arch"));
-        let h = query(&ix, &docs, "zebra", 10);
-        assert_eq!(docs[h[0].idx].label, "other/zebra", "label hit ranks first");
-        assert!(query(&ix, &docs, "nomatchword", 10).is_empty());
+        assert!(
+            labels.contains(&"hub/api".to_string()) && labels.contains(&"hub/arch".to_string())
+        );
+        assert_eq!(
+            run(&ix, &docs, "zebra")[0],
+            "other/zebra",
+            "label hit ranks first"
+        );
+        assert!(run(&ix, &docs, "nomatchword").is_empty());
+        let p = parse("zebra");
+        let h = query(&ix, &docs, &p, &|_| true, false, 10);
         let hit = h.iter().find(|x| docs[x.idx].label == "hub/api").unwrap();
         assert!(
             hit.snippet.contains("<mark>zebra</mark>"),
             "{}",
             hit.snippet
         );
+    }
+
+    #[test]
+    fn parses_scope_filters_phrases_and_exclusions() {
+        let p = parse("mpdpop:fade lines");
+        assert_eq!(p.scope, Some(("mpdpop".into(), true)));
+        assert_eq!(p.terms, vec!["fade", "lines"]);
+        assert_eq!(p.without(Tk::Scope), "fade lines");
+
+        let p = parse("mpdpop:");
+        assert_eq!(p.scope, Some(("mpdpop".into(), true)));
+        assert!(p.terms.is_empty());
+
+        let p = parse(r#"in:tool/usage fmt:MD "exact phrase" !draft word"#);
+        assert_eq!(p.scope, Some(("tool/usage".into(), false)));
+        assert_eq!(p.fmt, Some(Format::Markdown));
+        assert_eq!(p.phrases, vec!["exact phrase"]);
+        assert_eq!(p.exclude, vec!["draft"]);
+        assert_eq!(p.terms, vec!["word"]);
+        assert_eq!(
+            p.without(Tk::Fmt),
+            r#"in:tool/usage "exact phrase" !draft word"#
+        );
+
+        // shorthand only on the first word; URLs/times fall back to plain words when unresolved
+        let p = parse("word mpdpop:fade");
+        assert_eq!(p.scope, None);
+        assert_eq!(p.terms, vec!["word", "mpdpop:fade"]);
+        assert_eq!(
+            parse_with("http://x.y/z", false).terms,
+            vec!["http://x.y/z"]
+        );
+        // flags stay literal: a leading dash is not an exclusion
+        assert_eq!(parse("--add -pipe").terms, vec!["--add", "-pipe"]);
+        assert_eq!(parse("fmt:nope x").fmt_bad.as_deref(), Some("nope"));
+        assert_eq!(
+            parse("\"unterminated phrase").phrases,
+            vec!["unterminated phrase"]
+        );
+    }
+
+    #[test]
+    fn phrases_exclusions_formats_and_scope_filter() {
+        let (docs, ix) = ix(&[
+            ("a/one.md", "the quick brown fox draft"),
+            ("a/two.md", "quick and brown but not together"),
+            ("b/three.txt", "the quick brown fox final"),
+        ]);
+        assert_eq!(run(&ix, &docs, r#""quick brown""#).len(), 2);
+        assert_eq!(run(&ix, &docs, r#""quick brown" !draft"#), vec!["b/three"]);
+        assert_eq!(run(&ix, &docs, "fmt:text quick"), vec!["b/three"]);
+        assert_eq!(
+            run(&ix, &docs, "fmt:md"),
+            vec!["a/one", "a/two"],
+            "format alone browses"
+        );
+        let p = parse("quick");
+        let only_b = |i: usize| docs[i].label.starts_with("b/");
+        let h = query(&ix, &docs, &p, &only_b, false, 10);
+        assert_eq!(h.len(), 1);
+        assert_eq!(docs[h[0].idx].label, "b/three");
+        let browse = query(&ix, &docs, &parse(""), &only_b, true, 10);
+        assert_eq!(browse.len(), 1);
+        assert!(query(&ix, &docs, &parse(""), &only_b, false, 10).is_empty());
     }
 
     #[test]

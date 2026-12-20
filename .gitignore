@@ -22,3 +22,6 @@ config.yaml
 config.json
 config.ini
 target/
+
+# Added entries (1 items)
+issues.md

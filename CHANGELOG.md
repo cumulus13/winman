@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.11
+
+* Web search can be scoped: `mpdpop:words` searches only inside that tool (unique prefixes work), `mpdpop/usage:words` a single
+  document or folder, `mpdpop:` lists a tool's documents. Also `"exact phrase"`, `!exclude`, `fmt:md|man|html|text|help`, `in:tool`.
+* "in: tool" toggle on document pages, "Search only in …" suggestions while typing, removable filter chips and search tips on the results page.
+* `/api/search` returns an object (`scope`, `note`, `hl`, `scopes`, `items`) and accepts `in=TOOL`.
+
 ## 0.1.8
 
 * Credits: author name and e-mail in the `man --web` footer (every page, `<meta name="author">`), `--help`, README, man page, license and crate metadata.
